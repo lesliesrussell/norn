@@ -47,3 +47,16 @@ can widen to it. Otherwise the compiler reports a type error. For example,
 `(list 1 2)` has type `(list-of fixnum)` and `(list 1 'a nil)` has type
 `(list-of sexp)`. If a later checked conversion of a mixed list fails, the
 diagnostic identifies the offending element.
+
+## Native lowering
+
+Norn procedures use LLVM `tailcc` with a separate environment pointer and
+one direct machine-word argument per parameter. A rest list is one of those
+words. A closure allocates its captures at construction, and calls pass
+the stored environment pointer. Internal tail edges use `musttail`, including
+indirect edges and calls between different parameter counts. C entry points
+and runtime helpers use the platform C convention.
+
+Integer arithmetic lowers through LLVM signed overflow intrinsics. Overflow
+branches call the runtime error handler. Tagged source values and list
+storage are still arena allocated.

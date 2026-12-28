@@ -77,3 +77,34 @@ Darwin 27.2.0 on arm64. Executables target x86-64. C reference built with Apple 
 The [Stage 3 audit](audit/README.md) supersedes the launch-inclusive
 comparisons above. It keeps the workload sizes fixed and measures ten
 in-process runs with at least one second of timed work in each phase.
+
+## LLVM arm64 audit
+
+Native arm64 Mach-O, Apple clang 21.0.0 at `-O3`. The checked Norn and
+reference C kernels retain the original inputs and expected results. Times
+are medians of ten runs with at least one second of timed work per phase.
+Peak RSS is the maximum across the ten runs. Binary sizes include the
+timing driver.
+
+| Workload | Input | Norn µs | C µs | Norn/C | Norn peak MiB | C peak MiB | Norn bytes | C bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 25 | 311.257 | 183.798 | 1.69× | 1.67 | 1.59 | 120,968 | 33,880 |
+| Arithmetic | 100,000 | 104.194 | 100.332 | 1.04× | 1.69 | 1.61 | 121,024 | 33,872 |
+| List build | 10,000 | 21.676 | 2.083 | 10.40× | 2.86 | 1.97 | 121,032 | 34,280 |
+| List sum | 10,000 | 29.784 | 10.490 | 2.84× | 2.86 | 1.97 | 121,032 | 34,280 |
+
+Fib missed 1.5×. Apple Clang turned one of the C kernel's two recursive
+branches into an accumulating loop. Norn's arm64 code still makes both
+recursive calls, checks definition initialization before each one, and
+checks overflow on their sum. See the [arm64 fib disassembly](audit/llvm-fib-arm64.txt).
+Arithmetic met the target with overflow checks enabled.
+
+The C list builder allocates a contiguous block with one `malloc` and frees
+it after the sum. Norn builds one mixed-data pair per arena allocation and
+releases the arena after the sum. Its traversal calls runtime helpers to
+project each pair and check and unbox each integer. Median cleanup times
+were 0.327 µs for Norn and 0.093 µs for C. These are implementation-path
+differences, measured without changing either kernel.
+
+The [arm64 run log](audit/llvm-arm64.txt) records the build commands,
+individual samples, and minimum durations.

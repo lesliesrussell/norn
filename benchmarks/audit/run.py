@@ -7,12 +7,11 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[1]
-OUT = ROOT / "build/benchmark-audit"
+OUT = ROOT / "build/benchmark-audit-llvm"
 OUT.mkdir(parents=True, exist_ok=True)
 CASES = {"fib": (25, 75025), "arithmetic": (100000, 625017),
          "list": (10000, 50005000)}
 CC = os.environ.get("CC", "cc")
-ARCH = (CC, "-arch", "x86_64")
 CFLAGS = ("-std=c17", "-O3", "-Wall", "-Wextra", "-Werror")
 
 def command(*args):
@@ -20,34 +19,52 @@ def command(*args):
     subprocess.run(args, check=True, env={**os.environ, "NORN_CC": CC})
 
 def build():
+    arch = (CC, "-arch", "arm64")
+    runtime_source = OUT / "llvm-runtime.c"
+    runtime_source.write_text(
+        '#define main norn_unused_main\n#include "native_runtime.c"\n'
+        '#undef main\nvoid cleanup(void) { release_arena(); }\n'
+    )
+    runtime = OUT / "llvm-runtime.o"
+    command(*arch, *CFLAGS, "-I.", "-Ibuild", "-c", runtime_source, "-o", runtime)
     for name in CASES:
         source = ROOT / f"benchmarks/{name}.norn"
         kernel = OUT / f"{name}-kernels.norn"
         text = source.read_text()
         kernel.write_text(text[:text.index("\n(let* ((input (read)))")] + "\n")
-        asm = OUT / f"{name}-norn.s"
-        with asm.open("w") as f:
+        ir = OUT / f"{name}-norn.ll"
+        with ir.open("w") as stream:
             cmd = [ROOT / "nornc", kernel]
-            print("+", *cmd, ">", asm, flush=True)
-            subprocess.run(cmd, stdout=f, check=True)
-        # Expose the existing global closure slots, without modifying their code.
-        with asm.open("a") as f:
-            print(".text", file=f)
-            for i in range(2 if name == "list" else 1):
-                slot = i if name == "list" else (1 if name == "arithmetic" else 0)
-                print(f".globl _audit_function{i}\n_audit_function{i}:"
-                      f"\nmovq L_norn_g{slot}(%rip), %rax\nret", file=f)
-        command(*ARCH, "-c", asm, "-o", OUT / f"{name}-norn.o")
-        command(*ARCH, *CFLAGS, "-I.", "-Ibuild", f"-DAUDIT_{name}", "-c",
-                SOURCE / "norn-adapter.c", "-o", OUT / f"{name}-adapter.o")
-        command(*ARCH, *CFLAGS, f"-DAUDIT_{name}", SOURCE / "driver.c",
-                OUT / f"{name}-adapter.o", OUT / f"{name}-norn.o", "-o", OUT / f"{name}-norn")
-        command(*ARCH, *CFLAGS, f"-DBENCH_{name}", f"-DAUDIT_{name}", "-I.",
+            print("+", *cmd, ">", ir, flush=True)
+            subprocess.run(cmd, stdout=stream, check=True)
+            print("define void @prepare() { call void @norn_entry(ptr null) ret void }", file=stream)
+            if name == "list":
+                print("""define ptr @build(i64 %size) {
+  %word = call tailcc i64 @norn_function_0(ptr null, i64 %size, i64 0)
+  %head = inttoptr i64 %word to ptr
+  ret ptr %head
+}
+define i64 @sum(ptr %head) {
+  %word = ptrtoint ptr %head to i64
+  %total = call tailcc i64 @norn_function_1(ptr null, i64 %word, i64 0)
+  ret i64 %total
+}""", file=stream)
+            else:
+                slot = 0 if name == "fib" else 1
+                args = "i64 %input" if name == "fib" else "i64 %input, i64 17"
+                print(f"""define i64 @compute(i64 %input) {{
+  %answer = call tailcc i64 @norn_function_{slot}(ptr null, {args})
+  ret i64 %answer
+}}""", file=stream)
+        obj = OUT / f"{name}-norn.o"
+        command(*arch, "-O3", "-Wno-override-module", "-c", ir, "-o", obj)
+        command(*arch, *CFLAGS, f"-DAUDIT_{name}", SOURCE / "driver.c",
+                runtime, obj, "-o", OUT / f"{name}-norn")
+        command(*arch, *CFLAGS, f"-DBENCH_{name}", f"-DAUDIT_{name}", "-I.",
                 SOURCE / "c-adapter.c", SOURCE / "driver.c", "-o", OUT / f"{name}-c")
-        command(*ARCH, *CFLAGS, f"-DBENCH_{name}", "-S", ROOT / "benchmarks/reference.c",
-                "-o", OUT / f"{name}-c.s")
-        command(*ARCH, *CFLAGS, f"-DBENCH_{name}", f"-DAUDIT_{name}", "-I.",
-                "-S", SOURCE / "c-adapter.c", "-o", OUT / f"{name}-c-adapter.s")
+        if name == "list":
+            command(*arch, *CFLAGS, "-DBENCH_list", "-DAUDIT_list", "-DAUDIT_NODE_MALLOC",
+                    "-I.", SOURCE / "c-adapter.c", SOURCE / "driver.c", "-o", OUT / "list-c-malloc")
 
 def measure(binary, workload, expected):
     with tempfile.TemporaryFile() as stream:
@@ -72,6 +89,8 @@ def main():
         return
     for name, (workload, expected) in CASES.items():
         both = [OUT / f"{name}-{kind}" for kind in ("norn", "c")]
+        if name == "list":
+            both.append(OUT / "list-c-malloc")
         samples = {path: [] for path in both}
         for i in range(10):
             for binary in both if i % 2 == 0 else reversed(both):

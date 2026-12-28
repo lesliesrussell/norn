@@ -8,6 +8,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$root"
 export NORN_CC="${NORN_CC:-${CC:-cc}}"
+export NORN_ARCH="${NORN_ARCH:-$(uname -m)}"
 
 sed '$d' bootstrap.norn > "$tmp/audit.norn"
 cat >> "$tmp/audit.norn" <<'NORN'
@@ -44,10 +45,10 @@ cat >> "$tmp/audit.norn" <<'NORN'
 NORN
 
 ./nornc "$tmp/audit.norn" -o "$tmp/audit.o"
-"$NORN_CC" -arch x86_64 "$tmp/audit.o" build/norn-runtime.o -o "$tmp/audit"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/audit.o" build/norn-runtime.o -o "$tmp/audit"
 "$tmp/audit" < bootstrap.norn > /dev/null
 
-if grep -En 'apply_from_sexp|arity == SIZE_MAX|\.arity = SIZE_MAX' native_runtime.c norn_runtime.h macro_runtime.h; then
+if grep -En 'apply_from_sexp|nr_apply\(|arity == SIZE_MAX|\.arity = SIZE_MAX' native_runtime.c norn_runtime.h macro_runtime.h; then
     echo 'conversion dispatch or variadic list dispatch returned to the native runtime' >&2
     exit 1
 fi

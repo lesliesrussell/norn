@@ -1,23 +1,23 @@
 # Norn
 
 Norn is a self-hosting compiler for a small Common Lisp-style language.
-The backend emits x86-64 assembly in AT&T syntax using the System V AMD64
-calling convention. On macOS, `-o` invokes the system assembler and writes
-an x86-64 Mach-O object. Running the resulting binaries on Apple Silicon
-requires Rosetta.
+The backend emits LLVM IR. On macOS, `-o` invokes Clang at `-O3` to
+produce a linkable Mach-O object for arm64 or x86-64.
 
 ```sh
 make
 ./nornc examples/smoke.norn -o /tmp/smoke.o
-cc -arch x86_64 /tmp/smoke.o build/norn-runtime.o -o /tmp/norn-smoke
+cc /tmp/smoke.o build/norn-runtime.o -o /tmp/norn-smoke
 /tmp/norn-smoke
 make check
 ```
 
 Omit the input filename or pass `-` to read standard input. Omit `-o` to
-write assembly to standard output. Set `NORN_CC` to choose the assembler
-driver. Native programs link against `build/norn-runtime.o` for the arena,
-value operations, and entry point.
+write LLVM IR to standard output. Set `NORN_CC` to choose the Clang driver
+and `NORN_ARCH` to choose the object architecture. The default is the
+compiler executable's architecture. When linking a cross-compiled object,
+build the runtime for the same target. Use a clean build directory when
+changing `NORN_ARCH` for the compiler build itself.
 
 ## Common Lisp-style subset
 
@@ -45,7 +45,7 @@ value operations, and entry point.
   compare integers and symbols by value and lists and functions by identity.
 - `read` reads a form, `end-of-input-p` recognizes end of input, `prin1`
   writes a value, and `terpri` writes a newline. The compiler uses `emit`
-  and `emit-c-string` to write assembly fragments.
+  and `emit-c-string` to write output fragments.
 
 ## Typed functions
 
@@ -128,17 +128,18 @@ therefore does not imply constant heap usage for a loop that allocates.
 
 ## Bootstrap
 
-The private C seed builds an initial assembly emitter from `bootstrap.norn`.
-That emitter runs the ownership analysis on the compiler source and emits
-assembly for the first native compiler. Stage 1 compiles the same source to a
-native object for stage 2. The installed `nornc` is stage 2.
+The private C seed builds an initial LLVM emitter from `bootstrap.norn`.
+That emitter runs the ownership analysis and writes LLVM IR for the first
+native compiler. Stage 1 compiles the same source through LLVM at `-O3`
+for stage 2. The installed `nornc` is stage 2.
 
 ```sh
 make build/norn-stage2
 ./build/norn-stage2 bootstrap.norn -o /tmp/norn-stage3.o
 cmp build/norn-stage2.o /tmp/norn-stage3.o
-cc -arch x86_64 /tmp/norn-stage3.o build/norn-driver.o -o /tmp/norn-stage3
+cc /tmp/norn-stage3.o build/norn-driver.o -o /tmp/norn-stage3
 ```
 
-`make check` verifies the object fixed point, links and runs programs emitted
-by the rebuilt compiler, and covers compile-time and runtime move errors.
+`make check` verifies the byte-for-byte object fixed point and tests native
+arm64 and x86-64 objects, mixed-data checks, callback signatures, and
+constant-stack tail calls.

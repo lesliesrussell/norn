@@ -144,3 +144,15 @@ times worsened in the after measurement, and the arithmetic ratio also
 worsened. The corrected numbers miss the earlier 1.5× target. The list
 build is about 18.6× faster than its own baseline, and sum about 35.4×
 faster. The audit executable sizes above include the drivers and adapters.
+
+To measure the LLVM path on Apple Silicon, run
+`python3 benchmarks/audit/run.py` from the repository root. This uses
+the same timing driver, input sizes, result checks, and ten-sample protocol
+as the assembly audit. It compiles both programs as native arm64 Mach-O at
+`-O3`. The list timings report build, sum, and cleanup separately.
+
+The audit also times a C list built with a separate `malloc` for each
+node. It frees every node during cleanup. The contiguous C allocation
+remains the original reference. Norn's list kernel now declares a
+`(list-of fixnum)` and sums the native words directly. The previous
+mixed-list measurements remain in the published LLVM audit.

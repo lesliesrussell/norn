@@ -1,6 +1,6 @@
 (declaim
-  (ftype (function (integer list) list) build-list)
-  (ftype (function (list integer) integer) sum-list))
+  (ftype (function (fixnum (list-of fixnum)) (list-of fixnum)) build-list)
+  (ftype (function ((list-of fixnum) fixnum) fixnum) sum-list))
 
 (defun build-list (n tail)
   (if (= n 0)
@@ -10,10 +10,7 @@
 (defun sum-list (xs sum)
   (if (null xs)
       sum
-      (let* ((item (car xs)))
-        (if (integerp item)
-            (sum-list (cdr xs) (+ sum item))
-            (error '|expected an integer list item|)))))
+      (sum-list (cdr xs) (+ sum (car xs)))))
 
 (let* ((input (read)))
   (if (integerp input)

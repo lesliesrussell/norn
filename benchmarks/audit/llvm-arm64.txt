@@ -1,0 +1,79 @@
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -I. -Ibuild -c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/llvm-runtime.c -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/llvm-runtime.o
++ /Users/leslierussell/repo/norn/nornc /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-kernels.norn > /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-norn.ll
++ cc -arch arm64 -O3 -Wno-override-module -c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-norn.ll -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-norn.o
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DAUDIT_fib /Users/leslierussell/repo/norn/benchmarks/audit/driver.c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/llvm-runtime.o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-norn.o -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-norn
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_fib -DAUDIT_fib -I. /Users/leslierussell/repo/norn/benchmarks/audit/c-adapter.c /Users/leslierussell/repo/norn/benchmarks/audit/driver.c -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-c
++ /Users/leslierussell/repo/norn/nornc /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-kernels.norn > /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-norn.ll
++ cc -arch arm64 -O3 -Wno-override-module -c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-norn.ll -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-norn.o
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DAUDIT_arithmetic /Users/leslierussell/repo/norn/benchmarks/audit/driver.c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/llvm-runtime.o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-norn.o -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-norn
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_arithmetic -DAUDIT_arithmetic -I. /Users/leslierussell/repo/norn/benchmarks/audit/c-adapter.c /Users/leslierussell/repo/norn/benchmarks/audit/driver.c -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-c
++ /Users/leslierussell/repo/norn/nornc /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-kernels.norn > /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-norn.ll
++ cc -arch arm64 -O3 -Wno-override-module -c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-norn.ll -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-norn.o
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DAUDIT_list /Users/leslierussell/repo/norn/benchmarks/audit/driver.c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/llvm-runtime.o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-norn.o -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-norn
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_list -DAUDIT_list -I. /Users/leslierussell/repo/norn/benchmarks/audit/c-adapter.c /Users/leslierussell/repo/norn/benchmarks/audit/driver.c -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-c
+fib fib-norn 1 1.00001 3206.0 311.918278252 1.671875
+fib fib-c 1 1.000066 5436.0 183.970934517 1.59375
+fib fib-c 2 1.000105 5443.0 183.741502781 1.59375
+fib fib-norn 2 1.000019 3232.0 309.41181928 1.671875
+fib fib-norn 3 1.000136 3216.0 310.987562077 1.671875
+fib fib-c 3 1.000011 5438.0 183.893159222 1.59375
+fib fib-c 4 1.000035 5447.0 183.593721321 1.59375
+fib fib-norn 4 1.000176 3205.0 312.067394678 1.671875
+fib fib-norn 5 1.000114 3237.0 308.963237546 1.671875
+fib fib-c 5 1.000034 5441.0 183.795993346 1.59375
+fib fib-c 6 1.000026 5443.0 183.726988829 1.59375
+fib fib-norn 6 1.00026 3191.0 313.462864343 1.671875
+fib fib-norn 7 1.000102 3221.0 310.494256539 1.671875
+fib fib-c 7 1.000161 5436.0 183.988410607 1.59375
+fib fib-c 8 1.000044 5383.0 185.778190662 1.59375
+fib fib-norn 8 1.000269 3189.0 313.662276561 1.671875
+fib fib-norn 9 1.000108 3215.0 311.075583315 1.65625
+fib fib-c 9 1.000053 5441.0 183.79948542 1.59375
+fib fib-c 10 1.000065 5443.0 183.734154007 1.59375
+fib fib-norn 10 1.00003 3211.0 311.438804182 1.671875
+SUMMARY fib fib-norn 1.000111 3213.0 311.2571937485 1.671875 min_timed_seconds 1.00001 peak_MiB 1.671875 bytes 120968
+SUMMARY fib fib-c 1.0000485000000001 5441.0 183.797739383 1.59375 min_timed_seconds 1.000011 peak_MiB 1.59375 bytes 33880
+arithmetic arithmetic-norn 1 1.000042 9347.0 106.990692235 1.6875
+arithmetic arithmetic-c 1 1.00001 9765.0 102.407578093 1.609375
+arithmetic arithmetic-c 2 1.000006 9811.0 101.927020696 1.609375
+arithmetic arithmetic-norn 2 1.000065 9562.0 104.587429387 1.6875
+arithmetic arithmetic-norn 3 1.000012 9572.0 104.472628509 1.6875
+arithmetic arithmetic-c 3 1.000018 10009.0 99.911879322 1.609375
+arithmetic arithmetic-c 4 1.000068 9951.0 100.499246265 1.609375
+arithmetic arithmetic-norn 4 1.00001 9655.0 103.574313835 1.6875
+arithmetic arithmetic-norn 5 1.000105 9586.0 104.329751732 1.6875
+arithmetic arithmetic-c 5 1.000071 9930.0 100.712084623 1.609375
+arithmetic arithmetic-c 6 1.000007 10037.0 99.632061401 1.609375
+arithmetic arithmetic-norn 6 1.000101 9611.0 104.057954435 1.6875
+arithmetic arithmetic-norn 7 1.000019 9462.0 105.687909524 1.6875
+arithmetic arithmetic-c 7 1.000039 10032.0 99.6849083 1.609375
+arithmetic arithmetic-c 8 1.000045 10018.0 99.824815343 1.609375
+arithmetic arithmetic-norn 8 1.000085 9747.0 102.604391137 1.6875
+arithmetic arithmetic-norn 9 1.000063 9671.0 103.408437574 1.6875
+arithmetic arithmetic-c 9 1.00003 9929.0 100.718098522 1.609375
+arithmetic arithmetic-c 10 1.000052 9984.0 100.165464737 1.609375
+arithmetic arithmetic-norn 10 1.000065 9782.0 102.235227997 1.6875
+SUMMARY arithmetic arithmetic-norn 1.000064 9598.5 104.1938530835 1.6875 min_timed_seconds 1.00001 peak_MiB 1.6875 bytes 121024
+SUMMARY arithmetic arithmetic-c 1.0000345 9967.5 100.332355501 1.609375 min_timed_seconds 1.000006 peak_MiB 1.609375 bytes 33872
+list list-norn 1 1.000019033 46190.0 21.650119777 29.741307079 0.325242996 2.859375
+list list-c 1 1.00000106 480567.0 2.080877505 10.506905412 0.094153287 1.96875
+list list-c 2 1.000001074 481051.0 2.078783901 11.044458729 0.093445417 1.96875
+list list-norn 2 1.000017011 46193.0 21.648669941 29.747775752 0.326217945 2.453125
+list list-norn 3 1.00001901 46070.0 21.70651204 29.812155866 0.330019188 2.578125
+list list-c 3 1.000000083 480408.0 2.081564176 9.885555345 0.092717121 1.96875
+list list-c 4 1.000001979 479870.0 2.083901846 10.375055825 0.09336691 1.96875
+list list-norn 4 1.000016048 46220.0 21.636002771 29.780570021 0.327088296 2.25
+list list-norn 5 1.000015972 46220.0 21.636001129 29.787494028 0.322978085 2.34375
+list list-c 5 1.000001965 481110.0 2.078530825 10.501114273 0.091534103 1.96875
+list list-c 6 1.000001004 480129.0 2.082775678 10.483461719 0.093368629 1.96875
+list list-norn 6 1.000015062 46136.0 21.675374161 29.748633829 0.32651276 2.296875
+list list-norn 7 1.00000702 46135.0 21.675669662 29.726173035 0.327473426 2.84375
+list list-c 7 1.000000934 477437.0 2.094519139 10.108035631 0.092883127 1.96875
+list list-c 8 1.000001049 471566.0 2.12059616 10.495705781 0.098995684 1.96875
+list list-norn 8 1.00001202 45473.0 21.99133595 30.215314755 0.33784881 2.859375
+list list-norn 9 1.000018968 45418.0 22.01811987 30.245387794 0.346515011 2.859375
+list list-c 9 1.000000047 473131.0 2.113579637 10.896246257 0.097465717 1.96875
+list list-c 10 1.00000101 469600.0 2.129474042 8.451993053 0.096788785 1.96875
+list list-norn 10 1.000010002 45484.0 21.985973142 30.289112099 0.33647082 2.859375
+SUMMARY list list-norn 1.00001601 46135.5 21.6755219115 29.7840320245 0.327280861 2.7109375 min_timed_seconds 1.00000702 peak_MiB 2.859375 bytes 121032
+SUMMARY list list-c 1.0000010295 479999.5 2.083338762 10.48958375 0.093407023 1.96875 min_timed_seconds 1.000000047 peak_MiB 1.96875 bytes 34280

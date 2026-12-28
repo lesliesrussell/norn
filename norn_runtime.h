@@ -61,7 +61,7 @@ typedef struct Value Value;
 typedef struct Env Env;
 typedef Value (*Body)(Env *, const Value *);
 typedef Value (*Primitive)(const Value *);
-typedef uint64_t (*WordBody)(const uint64_t *, const uint64_t *);
+typedef void (*NativeCode)(void);
 enum Tag { UNSET, NIL, INT, SYM, STR, PAIR, TYPED_LIST, FN, END };
 struct Value {
     enum Tag tag;
@@ -86,9 +86,9 @@ struct Function {
     Body body;
     Primitive primitive;
     Env *env;
-    WordBody word;
+    NativeCode code;
+    const uint64_t *captures;
     const char *signature;
-    int sexp_interface;
     struct EvalFunction *interpreted;
 };
 struct Env { int id; Value value; Env *outer; };
@@ -561,6 +561,18 @@ static inline Value prim_source_context(const Value *a) {
     return nil();
 }
 
+static inline Value prim_emit_llvm_string(const Value *args) {
+    Value value = args[0];
+    const char *data = value.tag == STR ? value.as.string :
+                       value.tag == SYM ? value.as.symbol : NULL;
+    if (!data) fail("expected a string or symbol in LLVM constant");
+    printf("[%zu x i8] c\"", strlen(data) + 1);
+    for (const unsigned char *p = (const unsigned char *)data; *p; ++p)
+        printf("\\%02X", (unsigned)*p);
+    fputs("\\00\"", stdout);
+    return nil();
+}
+
 static size_t abi_mismatches;
 
 static inline Value prim_abi_audit_p(const Value *args) {
@@ -629,12 +641,11 @@ static inline Value builtin(const char *name);
 static inline Value lookup_builtin(const char *name);
 #include "macro_runtime.h"
 
-#define NORN_PRIMITIVES(X) \
+#define NORN_PRIMITIVES_PRIMARY(X) \
  X("+", add, 2, INT, INT, INT) X("-", sub, 2, INT, INT, INT) \
  X("*", mul, 2, INT, INT, INT) X("/", div, 2, INT, INT, INT) \
- X("truncate", div, 2, INT, INT, INT) \
  X("<", lt, 2, INT, INT, BOOL) X("=", num_eq, 2, INT, INT, BOOL) \
- X("eql", eql, 2, ANY, ANY, BOOL) X("eq", eql, 2, ANY, ANY, BOOL) \
+ X("eql", eql, 2, ANY, ANY, BOOL) \
  X("cons", cons, 2, ANY, LIST, PAIR) X("car", car, 1, LIST, ANY, ANY) \
  X("cdr", cdr, 1, LIST, ANY, LIST) X("null", null, 1, ANY, ANY, BOOL) \
  X("consp", consp, 1, ANY, ANY, BOOL) X("symbolp", symbolp, 1, ANY, ANY, BOOL) \
@@ -645,6 +656,7 @@ static inline Value lookup_builtin(const char *name);
  X("emit-c-string", cstr, 1, ANY, ANY, NIL) X("emit-c-integer", cint, 1, INT, ANY, NIL) \
  X("error", error, 1, SYM, ANY, ANY) X("clone", clone, 1, ANY, ANY, ANY) \
  X("source-context", source_context, 1, ANY, ANY, NIL) \
+ X("emit-llvm-string", emit_llvm_string, 1, ANY, ANY, NIL) \
  X("abi-audit-p", abi_audit_p, 0, ANY, ANY, ANY) \
  X("abi-mismatch", abi_mismatch, 2, ANY, ANY, NIL) \
  X("abi-audit-finish", abi_audit_finish, 0, ANY, ANY, NIL) \
@@ -655,6 +667,10 @@ static inline Value lookup_builtin(const char *name);
  X("macro-error", macro_error, 2, ANY, SYM, ANY) \
  X("expand-program", expand_program, 1, LIST, ANY, LIST) \
  X("install-macros", install_macros, 1, LIST, ANY, NIL)
+
+#define NORN_PRIMITIVES(X) \
+ NORN_PRIMITIVES_PRIMARY(X) \
+ X("truncate", div, 2, INT, INT, INT) X("eq", eql, 2, ANY, ANY, BOOL)
 
 static inline Value lookup_builtin(const char *name) {
 #define MATCH(text, id, count, a, b, result) \

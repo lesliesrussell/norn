@@ -6,9 +6,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$root"
 export NORN_CC="${CC:-cc}"
+export NORN_ARCH="${NORN_ARCH:-$(uname -m)}"
 
 link_program() {
-    "$NORN_CC" -arch x86_64 "$1" build/norn-runtime.o -o "$2"
+    "$NORN_CC" -arch "$NORN_ARCH" "$1" build/norn-runtime.o -o "$2"
 }
 
 check_program() {
@@ -29,27 +30,27 @@ reject() {
 }
 
 ./nornc bootstrap.norn -o "$tmp/stage3.o"
-file "$tmp/stage3.o" | grep -F 'Mach-O 64-bit object x86_64' >/dev/null
+file "$tmp/stage3.o" | grep -F "Mach-O 64-bit object $NORN_ARCH" >/dev/null
 cmp build/norn-stage2.o "$tmp/stage3.o"
-"$NORN_CC" -arch x86_64 "$tmp/stage3.o" build/norn-driver.o -o "$tmp/stage3"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/stage3.o" build/norn-driver.o -o "$tmp/stage3"
 "$tmp/stage3" examples/smoke.norn -o "$tmp/stage3-smoke.o"
 link_program "$tmp/stage3-smoke.o" "$tmp/stage3-smoke"
 "$tmp/stage3-smoke" > "$tmp/actual"
 printf '%s\n' '(42 t (norn (works) -7) 21)' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
-# Exercise RIP-relative constants and nested calls with both even and odd
-# argument-vector sizes. Assemble the public text output independently.
-cat > "$tmp/amd64.norn" <<'NORN'
+# Exercise constants, closures, and calls with more arguments than registers.
+# Compile the public LLVM IR output independently.
+cat > "$tmp/native-ir.norn" <<'NORN'
 (defun pack (a b c d e f g h i) (list a b c d e f g h i))
 (defun make-call (a) (lambda (b) (pack a b 3 4 5 6 7 8 'nine)))
 (prin1 (funcall (make-call -9223372036854775808) (+ 1 1)))
 (terpri)
 NORN
-./nornc "$tmp/amd64.norn" > "$tmp/amd64.s"
-"$NORN_CC" -arch x86_64 -c "$tmp/amd64.s" -o "$tmp/amd64.o"
-link_program "$tmp/amd64.o" "$tmp/amd64"
-"$tmp/amd64" > "$tmp/actual"
+./nornc "$tmp/native-ir.norn" > "$tmp/native-ir.ll"
+"$NORN_CC" -arch "$NORN_ARCH" -O3 -x ir -Wno-override-module -c "$tmp/native-ir.ll" -o "$tmp/native-ir.o"
+link_program "$tmp/native-ir.o" "$tmp/native-ir"
+"$tmp/native-ir" > "$tmp/actual"
 printf '%s\n' '(-9223372036854775808 2 3 4 5 6 7 8 nine)' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
@@ -116,7 +117,7 @@ if "$tmp/runtime-type" 2> "$tmp/error"; then
 fi
 grep -F 'expected an integer' "$tmp/error" >/dev/null
 
-printf '%s\n' 'Native bootstrap, Common Lisp forms, and shared-list checks passed.'
+printf '%s\n' 'LLVM bootstrap, Common Lisp forms, and shared-list checks passed.'
 
 cat > "$tmp/typed.norn" <<'NORN'
 (declaim (ftype (function (integer) boolean) even-positive-p)
@@ -131,9 +132,9 @@ cat > "$tmp/typed.norn" <<'NORN'
       (error '|expected an integer input|)))
 (terpri)
 NORN
-./nornc "$tmp/typed.norn" > "$tmp/typed.s"
-grep -F 'L_norn_scalar0:' "$tmp/typed.s" >/dev/null
-grep -F 'L_norn_scalar1:' "$tmp/typed.s" >/dev/null
+./nornc "$tmp/typed.norn" > "$tmp/typed.ll"
+grep -F 'define internal tailcc i64 @norn_function_0(' "$tmp/typed.ll" >/dev/null
+grep -F 'define internal tailcc i64 @norn_function_1(' "$tmp/typed.ll" >/dev/null
 ./nornc "$tmp/typed.norn" -o "$tmp/typed.o"
 link_program "$tmp/typed.o" "$tmp/typed"
 printf '%s\n' 8 | "$tmp/typed" > "$tmp/actual"
@@ -335,15 +336,15 @@ NORN
 
 printf '%s\n' '(55 ("hello") ((1 2 3)))' > "$tmp/expected"
 check_program tests/typed-lists.norn
-./nornc tests/typed-lists.norn > "$tmp/typed-lists.s"
+./nornc tests/typed-lists.norn > "$tmp/typed-lists.ll"
 awk '
-    /^L_norn_scalar[0-9]+:/ { worker=1; count++ }
-    /^L_norn_scalar_end[0-9]+:/ { worker=0 }
-    worker && /callq _nr_(box|integer|boolean|string|cons|bind|local|apply)/ { exit 1 }
+    /^define internal tailcc i64 @norn_function_[0-9]+\(/ { worker=1; count++ }
+    /^}/ { worker=0 }
+    worker && /call .* @nr_(box|integer|boolean|string|cons|bind|local|apply)/ { exit 1 }
     END { if (count != 4) exit 1 }
-' "$tmp/typed-lists.s"
-grep -F 'callq _nr_word_cons' "$tmp/typed-lists.s" >/dev/null
-grep -F 'callq _nr_word_car' "$tmp/typed-lists.s" >/dev/null
+' "$tmp/typed-lists.ll"
+grep -F 'call ptr @nr_word_cons' "$tmp/typed-lists.ll" >/dev/null
+grep -F 'call i64 @nr_word_car' "$tmp/typed-lists.ll" >/dev/null
 
 reject 'list element type mismatch' <<'NORN'
 (declaim (ftype (function () (list-of integer)) invalid))
@@ -355,28 +356,27 @@ check_program tests/map.norn
 
 printf '%s\n' '(42 42)' > "$tmp/expected"
 check_program tests/typed-closure.norn
-./nornc tests/typed-closure.norn > "$tmp/typed-closure.s"
+./nornc tests/typed-closure.norn > "$tmp/typed-closure.ll"
 awk '
-    /^L_norn_word_lambda[0-9]+:/ { worker=1; count++ }
-    /^L_norn_word_lambda_resume[0-9]+:/ { worker=0 }
-    worker && /callq _nr_(box|integer|boolean|string|bind|local|apply)/ { exit 1 }
+    /^define internal tailcc i64 @norn_lambda_[0-9]+\(/ { worker=1; count++ }
+    /^}/ { worker=0 }
+    worker && /call .* @nr_(box|integer|boolean|string|bind|local|apply)/ { exit 1 }
     END { if (count != 1) exit 1 }
-' "$tmp/typed-closure.s"
-grep -F 'callq _nr_word_target' "$tmp/typed-closure.s" >/dev/null
+' "$tmp/typed-closure.ll"
+grep -F 'call { ptr, ptr } @nr_word_target' "$tmp/typed-closure.ll" >/dev/null
 printf '%s\n' 'Word-representation list and closure tests passed.'
 
 printf '%s\n' '((11 21) ("norn") ((11 21)))' > "$tmp/expected"
 check_program tests/specialization.norn
-./nornc tests/specialization.norn > "$tmp/specialization.s"
+./nornc tests/specialization.norn > "$tmp/specialization.ll"
 awk '
-    /^L_norn_scalar[0-2]:/ { worker=1; count++ }
-    /^L_norn_specialization_entry[0-2]:/ { worker=0; entries++ }
-    /^L_norn_scalar_boxed[0-2]:/ { exit 1 }
-    worker && /callq _nr_word_cons/ { constructors++ }
-    worker && /callq _nr_word_target/ { typed_calls++ }
-    worker && /callq _nr_(apply|box|integer|boolean|string|bind|local|list_)/ { exit 1 }
+    /^define internal tailcc i64 @norn_function_[0-2]\(/ { worker=1; count++ }
+    /^}/ && worker { worker=0; entries++ }
+    worker && /call ptr @nr_word_cons/ { constructors++ }
+    worker && /call { ptr, ptr } @nr_word_target/ { typed_calls++ }
+    worker && /call .* @nr_(apply|box|integer|boolean|string|bind|local|list_)/ { exit 1 }
     END { if (count != 3 || entries != 3 || constructors != 3 || typed_calls != 3) exit 1 }
-' "$tmp/specialization.s"
+' "$tmp/specialization.ll"
 
 reject 'wrong number of type arguments' <<'NORN'
 (declaim (ftype (forall (a b) (function (a) b)) generic))
@@ -395,26 +395,26 @@ cat > "$tmp/typed-effects.norn" <<'NORN'
 NORN
 printf '%s\n' 41 42 > "$tmp/expected"
 check_program "$tmp/typed-effects.norn"
-./nornc "$tmp/typed-effects.norn" > "$tmp/typed-effects.s"
+./nornc "$tmp/typed-effects.norn" > "$tmp/typed-effects.ll"
 awk '
-    /^L_norn_scalar0:/ { worker=1; count++ }
-    /^L_norn_scalar_end0:/ { worker=0 }
-    worker && /callq _nr_print_word/ { printed++ }
-    worker && /callq _nr_(apply|box|integer)/ { exit 1 }
+    /^define internal tailcc i64 @norn_function_0\(/ { worker=1; count++ }
+    /^}/ { worker=0 }
+    worker && /call i64 @nr_print_word/ { printed++ }
+    worker && /call .* @nr_(apply|box|integer)/ { exit 1 }
     END { if (count != 1 || printed != 1) exit 1 }
-' "$tmp/typed-effects.s"
+' "$tmp/typed-effects.ll"
 printf '%s\n' 'Generic word specialization and typed effects passed.'
 
 printf '%s\n' 83 > "$tmp/expected"
 check_program tests/typed-mutation.norn
-./nornc tests/typed-mutation.norn > "$tmp/typed-mutation.s"
-grep -F 'callq _nr_word_cell' "$tmp/typed-mutation.s" >/dev/null
+./nornc tests/typed-mutation.norn > "$tmp/typed-mutation.ll"
+grep -F 'call ptr @nr_word_cell' "$tmp/typed-mutation.ll" >/dev/null
 awk '
-    /^L_norn_word_lambda[0-9]+:/ { worker=1; count++ }
-    /^L_norn_word_lambda_resume[0-9]+:/ { worker=0 }
-    worker && /callq _nr_(apply|box|integer|bind|assign)/ { exit 1 }
+    /^define internal tailcc i64 @norn_lambda_[0-9]+\(/ { worker=1; count++ }
+    /^}/ { worker=0 }
+    worker && /call .* @nr_(apply|box|integer|bind|assign)/ { exit 1 }
     END { if (count != 1) exit 1 }
-' "$tmp/typed-mutation.s"
+' "$tmp/typed-mutation.ll"
 printf '%s\n' 'Typed mutable closures passed.'
 
 ./nornc tests/callback-abi.norn -o "$tmp/callback-abi.o"
@@ -423,14 +423,14 @@ link_program "$tmp/callback-abi.o" "$tmp/callback-abi"
 printf '%s\n' '(42 0 42)' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
-./nornc tests/callback-abi.norn > "$tmp/callback-abi.s"
+./nornc tests/callback-abi.norn > "$tmp/callback-abi.ll"
 awk '
-    /^L_norn_scalar1:/ { worker=1; count++ }
-    /^L_norn_scalar_end1:/ { worker=0 }
-    worker && /jmp \*%rax/ { transfers++ }
-    worker && /_nr_(apply|box|bind|local)/ { exit 1 }
+    /^define internal tailcc i64 @norn_function_1\(/ { worker=1; count++ }
+    /^}/ { worker=0 }
+    worker && /musttail call tailcc i64 %/ { transfers++ }
+    worker && /@nr_(apply|box|bind|local)/ { exit 1 }
     END { if (count != 1 || transfers != 1) exit 1 }
-' "$tmp/callback-abi.s"
+' "$tmp/callback-abi.ll"
 
 ./nornc -o "$tmp/signature-mismatch.o" <<'NORN'
 (declaim (ftype (function (boolean) boolean) invert)
@@ -458,9 +458,9 @@ reject 'Use a wrapping lambda' <<'NORN'
 (apply-one #'invert)
 NORN
 
-./nornc bootstrap.norn > "$tmp/whole-compiler.s"
-if grep -E '^L_norn_(scalar_boxed|word_lambda_boxed)' "$tmp/whole-compiler.s" >/dev/null; then
-    echo 'found a second native entry in the compiler' >&2
+./nornc bootstrap.norn > "$tmp/whole-compiler.ll"
+if grep -E '(^define .*@(norn_function|norn_lambda)_[0-9]+_(boxed|word)|call .*@nr_apply)' "$tmp/whole-compiler.ll" >/dev/null; then
+    echo 'found a second native entry or an ABI conversion call in the compiler' >&2
     exit 1
 fi
 printf '%s\n' 'Exact callback signatures and 100 million indirect tail calls passed.'
@@ -503,9 +503,11 @@ reject 'asserted type does not match expression' <<'NORN'
 NORN
 
 cat > "$tmp/abi-batch.norn" <<'NORN'
-(declaim (ftype (function () fixnum) wrong-first wrong-second))
+(declaim (ftype (function () fixnum) wrong-first wrong-second raw-result))
 (defun wrong-first () 'first)
 (defun wrong-second () "second")
+(defun raw-result () 42)
+(defun wrong-tail () (raw-result))
 NORN
 if NORN_ABI_AUDIT=1 ./nornc "$tmp/abi-batch.norn" > /dev/null 2> "$tmp/abi-batch.log"; then
     echo "ABI audit accepted mismatched signatures" >&2
@@ -513,12 +515,13 @@ if NORN_ABI_AUDIT=1 ./nornc "$tmp/abi-batch.norn" > /dev/null 2> "$tmp/abi-batch
 fi
 grep -F 'in wrong-first: expected integer, actual symbol' "$tmp/abi-batch.log" >/dev/null
 grep -F 'in wrong-second: expected integer, actual string' "$tmp/abi-batch.log" >/dev/null
+grep -F 'in wrong-tail: raw-result: expected sexp, actual integer' "$tmp/abi-batch.log" >/dev/null
 grep -Eq '^ABI mismatches: [2-9][0-9]*$' "$tmp/abi-batch.log"
 
 ./nornc tests/sexp-widening.norn -o "$tmp/sexp-widening.o"
 link_program "$tmp/sexp-widening.o" "$tmp/sexp-widening"
 (ulimit -s 256; "$tmp/sexp-widening") > "$tmp/actual"
-printf '%s\n' '42' '(1 2)' '(1 a nil)' '9' '(1 t a "s" nil)' '(3 4)' '(5 b)' '(c)' > "$tmp/expected"
+printf '%s\n' '42' '(1 2)' '(1 a nil)' '9' '(1 t a "s" nil)' '(3 4)' '(5 b)' '(c)' '(7 8)' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
 reject 'argument cannot widen to sexp' <<'NORN'
@@ -559,3 +562,27 @@ reject 'Add a function type declaration' <<'NORN'
 (let* ((f #'list))
   (funcall f))
 NORN
+
+reject 'Add a function type declaration' <<'NORN'
+(funcall #'list)
+NORN
+
+# A function's own entry proves its definition was installed. The early/late
+# fixture above exercises the remaining guard across a call to another function.
+./nornc benchmarks/fib.norn > "$tmp/fib.ll"
+awk '
+    /^define internal tailcc i64 @norn_function_0\(/ { body=1; seen++ }
+    /^}/ { body=0 }
+    body && /load i1, ptr @norn_defined_0/ { bad=1 }
+    body && /call tailcc i64 @norn_function_0/ { calls++ }
+    END { if (seen != 1 || calls != 2 || bad) exit 1 }
+' "$tmp/fib.ll"
+
+./nornc benchmarks/list.norn > "$tmp/list-benchmark.ll"
+awk '
+    /^define internal tailcc i64 @norn_function_1\(/ { body=1; seen++ }
+    /^}/ { body=0 }
+    body && /call i64 @nr_word_car/ { word++ }
+    body && /call .* @nr_(list_car|is_integer|unbox_integer|primitive_)/ { bad=1 }
+    END { if (seen != 1 || word != 1 || bad) exit 1 }
+' "$tmp/list-benchmark.ll"

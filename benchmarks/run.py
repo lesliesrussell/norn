@@ -11,7 +11,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGET = ("-arch", "x86_64")
+TARGET = ("-arch", os.environ.get("NORN_ARCH", platform.machine()))
 WORKLOADS = {"fib": 25, "arithmetic": 100_000, "list": 10_000, "array": 10_000_000}
 
 
@@ -73,7 +73,7 @@ def main():
     compiler = subprocess.check_output([cc, "--version"], text=True).splitlines()[0]
     print(f"## {args.stage}\n")
     print(f"{platform.system()} {platform.release()} on {platform.machine()}. "
-          f"Executables target x86-64. C reference built with {compiler} at `-O3`.")
+          f"Executables target {TARGET[1]}. C reference built with {compiler} at `-O3`.")
     print(f"{args.samples} timed samples per executable after one warm-up. "
           f"Norn compiler size {(ROOT / 'nornc').stat().st_size:,} bytes.\n")
     print("| Workload (input) | Norn ms | C ms | Norn/C | Norn peak MiB | C peak MiB | Norn bytes | C bytes |")
