@@ -191,10 +191,18 @@ reference, it reuses the object. Otherwise it allocates a new object.
 declares a nominal type with a closed set of cases. Constructors are
 `make-circle` and `make-rect`. A declaration name can include type
 parameters, as in `(defunion (option element) (none) (some (value element)))`.
-Write `(option fixnum)` for an instance. Generic constructors take a
-literal list of concrete types before the field values, for example
-`(make-some (fixnum) 12)`. Generic fields and recursive fields use the
-same declarations and are checked before lowering.
+Write `(option fixnum)` for an instance. Generic constructors infer
+their type arguments from their field values first. Remaining type
+arguments come from a declared parameter, return, field, or variable
+type, then from other uses of the same binding in the top-level
+function. All inferred types must agree with the declared field types.
+A constructor with unresolved type arguments reports how to supply
+them. An explicit literal type list before the field values remains
+valid, as in `(make-some (fixnum) 12)`. The constructor's field arity
+distinguishes this syntax from an inferred call whose first field is a
+list expression. Match bindings get their types from the corresponding
+fields of the matched type, including concretely instantiated fields
+and nested patterns.
 
 Fields are immutable and stored in their statically known word
 representation. Arrays and buffers cannot be fields. A record owns its

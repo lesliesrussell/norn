@@ -60,3 +60,12 @@ reject 'nonexhaustive match. Add a default or cover: circle rect' <<'NORN'
 (declaim (ftype (function (shape) fixnum) area))
 (defun area (s) (match s (_ :when nil 0)))
 NORN
+
+reject 'cannot infer constructor type arguments. Supply a type list' <<'NORN'
+(make-none)
+NORN
+
+reject 'conflicting constructor field types' <<'NORN'
+(defstruct (bundle element) (first element) (second element))
+(make-bundle 1 "mixed")
+NORN
