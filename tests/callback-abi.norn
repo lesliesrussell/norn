@@ -1,0 +1,25 @@
+(declaim
+  (ftype (function (fixnum) fixnum) increment-word)
+  (ftype (function ((function (fixnum) fixnum) fixnum) fixnum) apply-one)
+  (ftype (function (fixnum) fixnum) even-indirect odd-indirect)
+  (ftype (function () sexp) save-callback)
+  (ftype (function (sexp fixnum) fixnum) recover-and-call))
+
+(defun increment-word (n) (+ n 1))
+(defun apply-one (callback n) (funcall callback n))
+
+(defun even-indirect (n)
+  (if (= n 0) 0
+      (funcall #'odd-indirect (- n 1))))
+(defun odd-indirect (n)
+  (if (= n 0) 1
+      (funcall #'even-indirect (- n 1))))
+
+(defun save-callback () (function-to-sexp #'increment-word))
+(defun recover-and-call (stored n)
+  (funcall (sexp-to-function (function (fixnum) fixnum) stored) n))
+
+(prin1 (list (apply-one #'increment-word 41)
+             (even-indirect 100000000)
+             (recover-and-call (save-callback) 41)))
+(terpri)

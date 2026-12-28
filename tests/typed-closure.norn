@@ -1,0 +1,15 @@
+(declaim
+  (ftype (function (integer integer) (function (integer) integer)) make-offset)
+  (ftype (function (integer integer integer) integer) add-offset))
+
+(defun make-offset (x y)
+  (lambda (n)
+    (declare (type integer n))
+    (+ n (- x y))))
+
+(defun add-offset (x y n)
+  (let* ((offset (make-offset x y)))
+    (funcall offset n)))
+
+(prin1 (list (add-offset 15 8 35) (funcall (make-offset 11 9) 40)))
+(terpri)

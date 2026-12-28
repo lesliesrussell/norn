@@ -1,0 +1,22 @@
+(declaim (ftype (function (function list) list) map-one))
+
+(defun map-one (transform items)
+  (if (null items)
+      nil
+      (cons (funcall transform (car items))
+            (map-one transform (cdr items)))))
+
+(prin1
+ (list
+  (map-one (lambda (item)
+             (if (integerp item) (+ item 1) (error '|expected an integer|)))
+           '(1 2 3))
+  (map-one (lambda (item)
+             (if (stringp item)
+                 (if (string= item "before") "after" item)
+                 (error '|expected a string|)))
+           '("before" "unchanged"))
+  (map-one (lambda (item)
+             (if (consp item) (car item) (error '|expected a nested list|)))
+           '((1 2) ("nested") ((3))))))
+(terpri)

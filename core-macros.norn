@@ -1,0 +1,80 @@
+; The macro interpreter uses the same rest-list identity as native code.
+(defun list (&rest elements) elements)
+
+(defmacro when (test &body body)
+  `(if ,test (progn ,@body)))
+
+(defmacro unless (test &body body)
+  `(if ,test nil (progn ,@body)))
+
+(defmacro cond (&rest clauses)
+  (if (null clauses)
+      nil
+      (let* ((clause (car clauses)))
+        (if (consp clause)
+            (let* ((test (car clause))
+                   (body (cdr clause))
+                   (remaining (cdr clauses)))
+              (if body
+                  `(if ,test (progn ,@body) (cond ,@remaining))
+                  (let* ((temporary (gensym)))
+                    `(let* ((,temporary ,test))
+                       (if ,temporary ,temporary (cond ,@remaining))))))
+            (macro-error clause '|cond expects a nonempty clause|)))))
+
+(defmacro and (&rest forms)
+  (if (null forms)
+      t
+      (if (null (cdr forms))
+          (car forms)
+          `(if ,(car forms) (and ,@(cdr forms))))))
+
+(defmacro or (&rest forms)
+  (if (null forms)
+      nil
+      (if (null (cdr forms))
+          (car forms)
+          (let* ((temporary (gensym)))
+            `(let* ((,temporary ,(car forms)))
+               (if ,temporary ,temporary (or ,@(cdr forms))))))))
+
+(defmacro let (bindings &body body)
+  ((lambda (names arguments)
+     `((lambda ,names ,@body) ,@arguments))
+   (map-binding-names bindings)
+   (map-binding-values bindings)))
+
+(defun map-binding-names (bindings)
+  (if bindings
+      (let* ((binding (car bindings)))
+        (cons (if (consp binding) (car binding) binding)
+              (map-binding-names (cdr bindings))))))
+
+(defun map-binding-values (bindings)
+  (if bindings
+      (let* ((binding (car bindings)))
+        (cons (if (consp binding) (car (cdr binding)))
+              (map-binding-values (cdr bindings))))))
+
+(defmacro loop (while-keyword test do-keyword &body body)
+  (unless (and (eql while-keyword 'while) (eql do-keyword 'do))
+    (macro-error while-keyword '|expected loop while TEST do BODY|))
+  (let* ((runner (gensym)) (self (gensym)))
+    `(let* ((,runner
+             (lambda (,self)
+               (when ,test
+                 ,@body
+                 (funcall ,self ,self)))))
+       (funcall ,runner ,runner))))
+
+(defmacro dotimes ((variable count &rest result) &body body)
+  (let* ((limit (gensym)) (runner (gensym)) (self (gensym)))
+    `(let* ((,limit ,count)
+            (,runner
+             (lambda (,self ,variable)
+               (if (< ,variable ,limit)
+                   (progn
+                     ,@body
+                     (funcall ,self ,self (+ ,variable 1)))
+                   ,(car result)))))
+       (funcall ,runner ,runner 0))))

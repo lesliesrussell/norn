@@ -1,0 +1,18 @@
+(declaim
+  (ftype (function (integer) integer) arithmetic-step)
+  (ftype (function (integer integer) integer) arithmetic))
+
+(defun arithmetic-step (value)
+  (let* ((next (+ (* value 2) 7)))
+    (if (< next 1000000) next (- next 1000000))))
+
+(defun arithmetic (remaining value)
+  (if (= remaining 0)
+      value
+      (arithmetic (- remaining 1) (arithmetic-step value))))
+
+(let* ((input (read)))
+  (if (integerp input)
+      (prin1 (arithmetic input 17))
+      (error '|expected an integer benchmark input|)))
+(terpri)

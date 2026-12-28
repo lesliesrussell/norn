@@ -1,0 +1,11 @@
+(declaim
+  (ftype (function (integer) integer) fib))
+
+(defun fib (n)
+  (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+
+(let* ((input (read)))
+  (if (integerp input)
+      (prin1 (fib input))
+      (error '|expected an integer benchmark input|)))
+(terpri)

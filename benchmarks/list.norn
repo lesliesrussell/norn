@@ -1,0 +1,22 @@
+(declaim
+  (ftype (function (integer list) list) build-list)
+  (ftype (function (list integer) integer) sum-list))
+
+(defun build-list (n tail)
+  (if (= n 0)
+      tail
+      (build-list (- n 1) (cons n tail))))
+
+(defun sum-list (xs sum)
+  (if (null xs)
+      sum
+      (let* ((item (car xs)))
+        (if (integerp item)
+            (sum-list (cdr xs) (+ sum item))
+            (error '|expected an integer list item|)))))
+
+(let* ((input (read)))
+  (if (integerp input)
+      (prin1 (sum-list (build-list input nil) 0))
+      (error '|expected an integer benchmark input|)))
+(terpri)

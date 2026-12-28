@@ -1,0 +1,15 @@
+(declaim
+  (ftype (function (fixnum) (function () fixnum)) make-counter)
+  (ftype (function (fixnum) fixnum) counter-total))
+
+(defun make-counter (n)
+  (lambda ()
+    (setq n (+ n 1))))
+
+(defun counter-total (n)
+  (let* ((counter (make-counter n))
+         (first (funcall counter)))
+    (+ first (funcall counter))))
+
+(prin1 (counter-total 40))
+(terpri)

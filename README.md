@@ -1,0 +1,144 @@
+# Norn
+
+Norn is a self-hosting compiler for a small Common Lisp-style language.
+The backend emits x86-64 assembly in AT&T syntax using the System V AMD64
+calling convention. On macOS, `-o` invokes the system assembler and writes
+an x86-64 Mach-O object. Running the resulting binaries on Apple Silicon
+requires Rosetta.
+
+```sh
+make
+./nornc examples/smoke.norn -o /tmp/smoke.o
+cc -arch x86_64 /tmp/smoke.o build/norn-runtime.o -o /tmp/norn-smoke
+/tmp/norn-smoke
+make check
+```
+
+Omit the input filename or pass `-` to read standard input. Omit `-o` to
+write assembly to standard output. Set `NORN_CC` to choose the assembler
+driver. Native programs link against `build/norn-runtime.o` for the arena,
+value operations, and entry point.
+
+## Common Lisp-style subset
+
+- Signed 64-bit integers, symbols, proper lists, and lexical closures.
+  `nil` is the empty list and the only false value. The reader folds
+  unescaped names to lowercase and preserves names enclosed in vertical bars.
+  A semicolon starts a comment.
+- `defun` defines a fixed-arity function. `defvar` initializes a global only
+  when it is unbound. `defparameter` always initializes it. Names are resolved
+  across the file and top-level forms run in source order.
+- Functions and variables have separate namespaces. Use `(f arg ...)` for a
+  named call and `(funcall f arg ...)` when `f` evaluates to a function.
+  `lambda` makes a closure. `#'name` and `(function name)` obtain a named
+  function. The callee and its arguments are evaluated left to right.
+- `let*` binds sequentially. An omitted initializer gives `nil`.
+  `setq` and `setf` assign existing variable bindings left to right and return
+  the last assigned value. `setf` supports variable names as places.
+- `progn`, function bodies, and binding bodies evaluate forms in order and
+  return the last value. `if` evaluates one branch, and `cond` selects the
+  first true clause. A test-only `cond` clause returns its test value.
+- `quote` and `'` produce literal data. `list`, `cons`, `car`, and `cdr`
+  work on proper lists. `(car nil)` and `(cdr nil)` return `nil`.
+- `+`, `-`, `*`, `/`, and `truncate` take two integers. Integer division
+  truncates toward zero. `=` and `<` compare integers. `eq` and `eql`
+  compare integers and symbols by value and lists and functions by identity.
+- `read` reads a form, `end-of-input-p` recognizes end of input, `prin1`
+  writes a value, and `terpri` writes a newline. The compiler uses `emit`
+  and `emit-c-string` to write assembly fragments.
+
+## Typed functions
+
+Use Common Lisp's `declaim` and `ftype` to declare a named function's
+parameter and return types.
+
+```lisp
+(declaim (ftype (function (integer) integer) increment))
+
+(defun increment (x)
+  (+ x 1))
+```
+
+Typed functions check arguments and return values, including calls through
+function values with a declared signature. A function or lambda can also
+declare parameter types with `(declare (type integer x))`. Guard a mixed
+`sexp` with a predicate such as `integerp` or `consp` before using it as a
+scalar or list. Eligible integer and boolean functions use machine words in
+their native bodies and box at the boundary with mixed-data code. The
+remaining boxed paths and unannotated expressions are part of the unfinished
+static-type migration.
+
+Generic declarations can use `(forall (a b) (function (...) ...))` in an
+`ftype`. Request a concrete function with `(specialize name (type ...))` in
+word-lowered code. See the [specialized map test](tests/specialization.norn)
+for one definition instantiated for fixnums, strings, and nested lists.
+
+`make bench` runs the original native benchmark suite. The [Stage 3 audit](benchmarks/audit/README.md)
+times the same kernels in-process and separates list construction from traversal.
+The [representation inventory](benchmarks/audit/representation.md) documents
+the word-lowered paths and which paths still use values with runtime tags.
+
+## Shared lists and macros
+
+Lists are immutable and can be shared through bindings, function calls,
+closures, and macro expansions. Assignment changes a variable's binding.
+`setf` supports variable places. The arena releases allocations together on
+exit. The ownership pass is retained for future owned resources.
+
+`defmacro` receives unevaluated forms. Its body runs at compile time and can
+call Norn functions, destructure parameters, and collect forms with `&rest`
+or `&body`. Backquote builds a template, comma evaluates an expression inside
+it, and comma-at splices a list. Use `gensym` for temporary names and
+`macroexpand` to inspect an expansion. Pass the offending syntax and a
+message to `macro-error` for a source-located diagnostic.
+
+```lisp
+(defmacro repeat-twice (&body body)
+  `(progn ,@body ,@body))
+```
+
+The [core macro library](core-macros.norn) defines `when`, `unless`, `cond`,
+`and`, `or`, and `let` in Norn. It also defines `loop while … do …` and `dotimes`. The [pattern matcher](examples/pattern-matcher.norn)
+and [query language](examples/query.norn) use the same macro facilities as
+ordinary programs.
+
+### Stage 1 test changes
+
+- Replaced `tests/ownership.norn` with shared-list cases covering bindings,
+  globals, closures, reassignment, and identity. Added a rejection for
+  `setf` on `car`.
+- Removed the move-only rejection cases for an explicit move, repeated
+  implicit use, a conditional move, moving a global, an untyped parameter,
+  a helper that returns a list, a list-or-integer join, moving a loan, and
+  the injected list move in a copy of the compiler source.
+- Kept the mixed-input test and changed its expected list result to two
+  shared uses. Kept the integer and symbol tests and the unrelated
+  type, arity, overflow, and bootstrap checks.
+
+## Tail calls
+
+Compiled functions transfer control directly from tail positions, including
+the last form in a body and the selected branch of an `if`. Calls through
+function values and calls with a different arity also discard the outgoing
+machine frame. The tests run 100 million self-recursive and 100 million
+mutually recursive calls with a 256 KiB stack.
+
+The arena still holds heap allocations until exit. Constant stack space
+therefore does not imply constant heap usage for a loop that allocates.
+
+## Bootstrap
+
+The private C seed builds an initial assembly emitter from `bootstrap.norn`.
+That emitter runs the ownership analysis on the compiler source and emits
+assembly for the first native compiler. Stage 1 compiles the same source to a
+native object for stage 2. The installed `nornc` is stage 2.
+
+```sh
+make build/norn-stage2
+./build/norn-stage2 bootstrap.norn -o /tmp/norn-stage3.o
+cmp build/norn-stage2.o /tmp/norn-stage3.o
+cc -arch x86_64 /tmp/norn-stage3.o build/norn-driver.o -o /tmp/norn-stage3
+```
+
+`make check` verifies the object fixed point, links and runs programs emitted
+by the rebuilt compiler, and covers compile-time and runtime move errors.

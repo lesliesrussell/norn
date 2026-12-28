@@ -1,0 +1,40 @@
+(defun pattern-list (items)
+  (if items (list 'cons (car items) (pattern-list (cdr items))) nil))
+
+(defun pattern-test (pattern value yes no)
+  (cond
+    ((eql pattern '_) yes)
+    ((consp pattern)
+     (cond
+       ((eql (car pattern) 'var)
+        `(let* ((,(car (cdr pattern)) ,value)) ,yes))
+       ((eql (car pattern) 'list)
+        (pattern-test (pattern-list (cdr pattern)) value yes no))
+       ((eql (car pattern) 'cons)
+        (let* ((head (gensym)) (tail (gensym))
+               (left (car (cdr pattern))) (right (car (cdr (cdr pattern)))))
+          `(if (consp ,value)
+               (let* ((,head (car ,value)) (,tail (cdr ,value)))
+                 ,(pattern-test left head (pattern-test right tail yes no) no))
+               ,no)))
+       (t (macro-error pattern '|unrecognized pattern constructor|))))
+    (t `(if (eql ,value ',pattern) ,yes ,no))))
+
+(defun pattern-clauses (clauses value)
+  (if clauses
+      (let* ((clause (car clauses)))
+        (if (consp clause)
+            (pattern-test (car clause) value
+                          `(progn ,@(cdr clause))
+                          (pattern-clauses (cdr clauses) value))
+            (macro-error clause '|expected a pattern clause|)))))
+
+(defmacro match (expression &body clauses)
+  (let* ((subject (gensym)))
+    `(let* ((,subject ,expression))
+       ,(pattern-clauses clauses subject))))
+
+(prin1 (match '(point 17 29)
+         ((list point (var x) (var y)) (list y x))
+         (_ 'unrecognized)))
+(terpri)

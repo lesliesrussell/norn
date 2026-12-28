@@ -1,0 +1,498 @@
+#ifndef NORN_MACRO_RUNTIME_H
+#define NORN_MACRO_RUNTIME_H
+
+#include "norn_core_macros.h"
+
+typedef struct EvalBinding EvalBinding;
+typedef struct EvalDefinition EvalDefinition;
+typedef struct MacroContext MacroContext;
+
+struct EvalBinding { const char *name; Value value; EvalBinding *next; };
+struct EvalDefinition {
+    const char *name;
+    Value form, value;
+    int loading;
+    EvalDefinition *next;
+};
+struct MacroContext {
+    EvalDefinition *macros, *functions, *variables;
+    size_t expansions, depth;
+    unsigned long serial;
+    int compiling;
+};
+struct EvalFunction {
+    Value params, body;
+    EvalBinding *env;
+    MacroContext *context;
+};
+
+static MacroContext *active_macros, *installed_macros;
+static unsigned long runtime_gensyms;
+
+static inline int word(Value v, const char *name) {
+    return v.tag == SYM && strcmp(v.as.symbol, name) == 0;
+}
+static inline size_t form_line(Value v) {
+    return v.source_line;
+}
+static inline Value at_line(Value v, size_t line) {
+    if (!v.source_line) v.source_line = line;
+    return v;
+}
+static inline _Noreturn void macro_fail(Value form, const char *message, const char *hint) {
+    size_t line = form_line(form);
+    fprintf(stderr, "%s:%zu: %s\nhelp: %s\n", source_filename,
+            line ? line : (source_line ? source_line : 1), message, hint);
+    exit(1);
+}
+static inline const char *eval_name(Value name) {
+    if (name.tag != SYM || word(name, "t"))
+        macro_fail(name, "expected a binding name", "use a variable name other than t or nil");
+    return name.as.symbol;
+}
+static inline Value list2(Value a, Value b) { return cons(a, cons(b, nil())); }
+static inline Value list3(Value a, Value b, Value c) { return cons(a, list2(b, c)); }
+static inline Value only_operand(Value form) {
+    Value args = rest(form);
+    if (args.tag != PAIR || rest(args).tag != NIL)
+        macro_fail(form, "expected exactly one operand", "supply one expression");
+    return first(args);
+}
+static inline Value reverse_list(Value items) {
+    Value result = nil();
+    for (; items.tag == PAIR; items = rest(items)) result = cons(first(items), result);
+    return result;
+}
+static inline Value concatenate(Value prefix, Value tail) {
+    if ((prefix.tag != NIL && prefix.tag != PAIR) || (tail.tag != NIL && tail.tag != PAIR))
+        macro_fail(nil(), "append expects proper lists", "splice a list or nil");
+    Value result = nil();
+    Value *next = &result;
+    for (; prefix.tag == PAIR; prefix = rest(prefix)) {
+        *next = cons(first(prefix), nil());
+        next = &next->as.pair->rest;
+    }
+    *next = tail;
+    return result;
+}
+static inline Value prim_append(const Value *a) { return concatenate(a[0], a[1]); }
+
+static inline Value quotation(Value value) { return list2(symbol("quote"), value); }
+static Value quasiquote(Value value, unsigned depth);
+static inline Value qq_pair(Value head, Value tail) { return list3(symbol("cons"), head, tail); }
+static inline int starts(Value v, const char *head) {
+    return v.tag == PAIR && word(first(v), head);
+}
+static Value quasiquote(Value value, unsigned depth) {
+    if (value.tag != PAIR) return quotation(value);
+    if (starts(value, "unquote") || starts(value, "unquote-splicing")) {
+        Value arg = only_operand(value);
+        if (depth == 1) {
+            if (starts(value, "unquote")) return arg;
+            macro_fail(value, "unquote-splicing is outside a list element",
+                       "use ,@ inside a backquoted list");
+        }
+        return qq_pair(quotation(first(value)),
+                       qq_pair(quasiquote(arg, depth - 1), quotation(nil())));
+    }
+    if (starts(value, "quasiquote"))
+        return qq_pair(quotation(first(value)),
+                       qq_pair(quasiquote(only_operand(value), depth + 1), quotation(nil())));
+
+    /* Walk the spine separately: a cdr beginning with the symbol unquote
+       is ordinary data, not an unquote expression. */
+    Value elements = reverse_list(value);
+    Value result = quotation(nil());
+    for (; elements.tag == PAIR; elements = rest(elements)) {
+        Value element = first(elements);
+        if (depth == 1 && starts(element, "unquote-splicing"))
+            result = list3(symbol("append"), only_operand(element), result);
+        else result = qq_pair(quasiquote(element, depth), result);
+    }
+    return result;
+}
+
+static inline EvalDefinition *find_definition(EvalDefinition *table, const char *name) {
+    for (; table; table = table->next)
+        if (strcmp(table->name, name) == 0) return table;
+    return NULL;
+}
+static inline EvalDefinition *define_eval(EvalDefinition **table, Value form) {
+    if (rest(form).tag != PAIR)
+        macro_fail(form, "missing definition name", "supply a name after the defining operator");
+    const char *name = eval_name(first(rest(form)));
+    EvalDefinition *definition = find_definition(*table, name);
+    if (!definition) {
+        definition = allocate(sizeof(*definition));
+        *definition = (EvalDefinition){.name = name, .next = *table};
+        *table = definition;
+    }
+    definition->form = form;
+    definition->value = (Value){.tag = UNSET};
+    return definition;
+}
+static inline Value eval_closure(Value args, EvalBinding *env, MacroContext *context) {
+    if (args.tag != PAIR || (first(args).tag != NIL && first(args).tag != PAIR))
+        macro_fail(args, "expected a parameter list", "use a list of parameter names");
+    struct EvalFunction *code = allocate(sizeof(*code));
+    *code = (struct EvalFunction){first(args), rest(args), env, context};
+    struct Function *function = allocate(sizeof(*function));
+    *function = (struct Function){.interpreted = code};
+    return (Value){.tag = FN, .as.function = function};
+}
+static inline void register_macro(MacroContext *context, Value form) {
+    EvalDefinition *definition = define_eval(&context->macros, form);
+    definition->value = eval_closure(rest(rest(form)), NULL, context);
+}
+static inline void index_eval_functions(MacroContext *context, Value forms) {
+    for (; forms.tag == PAIR; forms = rest(forms)) {
+        Value form = first(forms);
+        if (starts(form, "progn")) {
+            index_eval_functions(context, rest(form));
+            continue;
+        }
+        if (form.tag != PAIR || rest(form).tag != PAIR ||
+            first(rest(form)).tag != SYM || word(first(rest(form)), "t")) continue;
+        if (starts(form, "defun")) define_eval(&context->functions, form);
+        else if (starts(form, "defvar") || starts(form, "defparameter"))
+            define_eval(&context->variables, form);
+    }
+}
+static inline MacroContext *macro_context(int compiling) {
+    MacroContext *context = allocate(sizeof(*context));
+    *context = (MacroContext){.compiling = compiling};
+    FILE *file = fmemopen(norn_core_macros, sizeof(norn_core_macros) - 1, "r");
+    if (!file) fail("cannot read built-in macro source");
+    Reader reader = {file, ' ', 1};
+    for (;;) {
+        Value form = read_form(&reader, 0);
+        if (form.tag == END) break;
+        if (starts(form, "defmacro")) register_macro(context, form);
+        else if (starts(form, "defun")) define_eval(&context->functions, form);
+    }
+    fclose(file);
+    return context;
+}
+static inline EvalBinding *bind_eval(EvalBinding *env, Value name, Value value) {
+    EvalBinding *binding = allocate(sizeof(*binding));
+    *binding = (EvalBinding){eval_name(name), value, env};
+    return binding;
+}
+static inline Value *lookup_eval(EvalBinding *env, const char *name) {
+    for (; env; env = env->next)
+        if (strcmp(name, env->name) == 0) return &env->value;
+    return NULL;
+}
+
+static Value eval_form(Value form, EvalBinding *env, MacroContext *context);
+static Value macroexpand_in(Value form, MacroContext *context);
+
+static inline Value eval_sequence(Value forms, EvalBinding *env, MacroContext *context) {
+    Value result = nil();
+    for (; forms.tag == PAIR; forms = rest(forms)) result = eval_form(first(forms), env, context);
+    return result;
+}
+static inline EvalBinding *bind_macro_args(EvalBinding *env, Value params, Value args) {
+    while (params.tag == PAIR) {
+        Value name = first(params);
+        params = rest(params);
+        if (word(name, "&rest") || word(name, "&body")) {
+            if (params.tag != PAIR || rest(params).tag != NIL)
+                macro_fail(params, "expected one rest parameter", "put a name after &rest or &body");
+            return bind_eval(env, first(params), args);
+        }
+        if (args.tag != PAIR)
+            macro_fail(nil(), "too few arguments during macro evaluation", "check the parameter list");
+        Value arg = first(args);
+        if (name.tag == PAIR || name.tag == NIL) {
+            if (arg.tag != PAIR && arg.tag != NIL)
+                macro_fail(arg, "expected a list to destructure", "supply a list with the requested shape");
+            env = bind_macro_args(env, name, arg);
+        } else env = bind_eval(env, name, arg);
+        args = rest(args);
+    }
+    if (args.tag != NIL)
+        macro_fail(nil(), "too many arguments during macro evaluation", "check the parameter list");
+    return env;
+}
+static inline Value invoke_eval(struct EvalFunction *function, Value args) {
+    EvalBinding *env = bind_macro_args(function->env, function->params, args);
+    return eval_sequence(function->body, env, function->context);
+}
+static inline Value eval_apply(Value function, Value args) {
+    if (function.tag != FN)
+        macro_fail(nil(), "expected a function during macro evaluation", "use a function or a lambda");
+    if (function.as.function->interpreted) return invoke_eval(function.as.function->interpreted, args);
+    Value argv[2] = {0};
+    size_t count = 0;
+    for (; args.tag == PAIR; args = rest(args)) {
+        if (count == 2)
+            macro_fail(nil(), "too many arguments during macro evaluation", "check the primitive's arity");
+        argv[count++] = first(args);
+    }
+    if (count != function.as.function->arity)
+        macro_fail(nil(), "wrong number of arguments during macro evaluation", "check the primitive's arity");
+    return apply(function, count, argv);
+}
+static inline Value eval_function(Value name, EvalBinding *env, MacroContext *context) {
+    if (starts(name, "lambda")) return eval_closure(rest(name), env, context);
+    if (name.tag != SYM)
+        macro_fail(name, "invalid macro helper function", "use a function name or a lambda");
+    EvalDefinition *definition = find_definition(context->functions, name.as.symbol);
+    if (!definition) {
+        Value primitive = lookup_builtin(name.as.symbol);
+        if (primitive.tag == UNSET)
+            macro_fail(name, "undefined macro helper function", "define the helper before expanding the macro");
+        return primitive;
+    }
+    if (definition->value.tag == UNSET)
+        definition->value = eval_closure(rest(rest(definition->form)), NULL, context);
+    return definition->value;
+}
+static inline Value *eval_variable(Value name, EvalBinding *env, MacroContext *context, int reading) {
+    const char *text = eval_name(name);
+    Value *value = lookup_eval(env, text);
+    if (value) return value;
+    EvalDefinition *definition = find_definition(context->variables, text);
+    if (!definition)
+        macro_fail(name, "unbound variable in macro evaluation", "bind the variable or quote the symbol");
+    if (reading && definition->value.tag == UNSET) {
+        if (definition->loading)
+            macro_fail(name, "cycle in macro initializer", "remove the recursive global reference");
+        if (rest(rest(definition->form)).tag != PAIR)
+            macro_fail(name, "uninitialized macro variable", "give the variable an initializer");
+        definition->loading = 1;
+        definition->value = eval_form(first(rest(rest(definition->form))), NULL, context);
+        definition->loading = 0;
+    }
+    return &definition->value;
+}
+static inline Value eval_args(Value args, EvalBinding *env, MacroContext *context) {
+    Value result = nil();
+    Value *tail = &result;
+    for (; args.tag == PAIR; args = rest(args)) {
+        *tail = cons(eval_form(first(args), env, context), nil());
+        tail = &tail->as.pair->rest;
+    }
+    return result;
+}
+static Value eval_step(Value form, EvalBinding *env, MacroContext *context) {
+    if (form.tag == SYM)
+        return word(form, "t") ? form : *eval_variable(form, env, context, 1);
+    if (form.tag != PAIR) return form;
+    Value expanded = macroexpand_in(form, context);
+    if (expanded.tag != PAIR) return eval_form(expanded, env, context);
+    Value op = first(expanded), args = rest(expanded);
+    if (word(op, "quote")) return only_operand(expanded);
+    if (word(op, "declare")) return nil();
+    if (word(op, "quasiquote")) return eval_form(quasiquote(only_operand(expanded), 1), env, context);
+    if (word(op, "function")) return eval_function(only_operand(expanded), env, context);
+    if (word(op, "lambda")) return eval_closure(args, env, context);
+    if (word(op, "progn")) return eval_sequence(args, env, context);
+    if (word(op, "if")) {
+        if (args.tag != PAIR || rest(args).tag != PAIR)
+            macro_fail(expanded, "if expects a test and a branch", "supply both operands");
+        Value test = eval_form(first(args), env, context);
+        Value branches = rest(args);
+        if (truth(test)) return eval_form(first(branches), env, context);
+        return rest(branches).tag == PAIR ? eval_form(first(rest(branches)), env, context) : nil();
+    }
+    if (word(op, "let*")) {
+        if (args.tag != PAIR) macro_fail(expanded, "missing bindings", "supply a let* binding list");
+        Value bindings = first(args);
+        if (bindings.tag != NIL && bindings.tag != PAIR)
+            macro_fail(expanded, "invalid bindings", "supply a let* binding list");
+        for (; bindings.tag == PAIR; bindings = rest(bindings)) {
+            Value binding = first(bindings);
+            Value name = binding, value = nil();
+            if (binding.tag == PAIR) {
+                name = first(binding);
+                if (rest(binding).tag == PAIR) value = eval_form(first(rest(binding)), env, context);
+            }
+            env = bind_eval(env, name, value);
+        }
+        return eval_sequence(rest(args), env, context);
+    }
+    if (word(op, "setq") || word(op, "setf")) {
+        Value result = nil();
+        for (; args.tag == PAIR; args = rest(rest(args))) {
+            if (rest(args).tag != PAIR)
+                macro_fail(expanded, "missing assignment value", "supply a name and value");
+            Value *target = eval_variable(first(args), env, context, 0);
+            result = *target = eval_form(first(rest(args)), env, context);
+        }
+        return result;
+    }
+    if (word(op, "borrow") || word(op, "move"))
+        return eval_form(only_operand(expanded), env, context);
+    if (word(op, "funcall")) {
+        if (args.tag != PAIR)
+            macro_fail(expanded, "funcall expects a function", "supply a function before the arguments");
+        Value function = eval_form(first(args), env, context);
+        return eval_apply(function, eval_args(rest(args), env, context));
+    }
+    Value function = eval_function(op, env, context);
+    return eval_apply(function, eval_args(args, env, context));
+}
+static Value eval_form(Value form, EvalBinding *env, MacroContext *context) {
+    if (++context->depth > 1024)
+        macro_fail(form, "macro evaluation is too deep", "check for unintended recursive macro calls");
+    Value result = eval_step(form, env, context);
+    --context->depth;
+    return result;
+}
+
+static Value macroexpand_in(Value form, MacroContext *context) {
+    while (form.tag == PAIR && first(form).tag == SYM) {
+        EvalDefinition *macro = find_definition(context->macros, first(form).as.symbol);
+        if (!macro) break;
+        if (++context->expansions > 100000)
+            macro_fail(form, "macro expansion limit exceeded", "check that each expansion makes progress");
+        size_t location = form_line(form);
+        size_t previous_line = source_line;
+        if (location) source_line = location;
+        MacroContext *previous_context = active_macros;
+        int previous_evaluation = evaluating_macro;
+        active_macros = context;
+        evaluating_macro = 1;
+        form = at_line(eval_apply(macro->value, rest(form)), location);
+        evaluating_macro = previous_evaluation;
+        active_macros = previous_context;
+        source_line = previous_line;
+    }
+    return form;
+}
+static Value expand_form(Value form, MacroContext *context, unsigned depth);
+static inline Value expand_sequence(Value forms, MacroContext *context, unsigned depth) {
+    Value result = nil();
+    Value *next = &result;
+    for (; forms.tag == PAIR; forms = rest(forms)) {
+        *next = cons(expand_form(first(forms), context, depth), nil());
+        next = &next->as.pair->rest;
+    }
+    return result;
+}
+static Value expand_form(Value form, MacroContext *context, unsigned depth) {
+    if (depth > 1024)
+        macro_fail(form, "expanded code is too deeply nested", "simplify the form produced by the macro");
+    if (form.tag != PAIR) return form;
+    form = macroexpand_in(form, context);
+    if (form.tag != PAIR) return form;
+    Value op = first(form), args = rest(form);
+    size_t line = form_line(form);
+    if (word(op, "quote") || word(op, "declaim") || word(op, "declare")) return form;
+    if (word(op, "quasiquote"))
+        return expand_form(at_line(quasiquote(only_operand(form), 1), line), context, depth + 1);
+    if (word(op, "unquote") || word(op, "unquote-splicing"))
+        macro_fail(form, "unquote outside quasiquote", "put the expression inside a backquoted template");
+    if ((word(op, "sexp-to-function") || word(op, "the") || word(op, "checked-list")) && args.tag == PAIR)
+        return at_line(cons(op, cons(first(args),
+                       expand_sequence(rest(args), context, depth + 1))), line);
+    if (word(op, "function")) {
+        Value target = only_operand(form);
+        if (!starts(target, "lambda")) return form;
+        return at_line(list2(op, expand_form(target, context, depth + 1)), line);
+    }
+    if (word(op, "defun") && args.tag == PAIR) {
+        Value params = rest(args);
+        if (params.tag != PAIR) return form;
+        return at_line(cons(op, cons(first(args), cons(first(params),
+                         expand_sequence(rest(params), context, depth + 1)))), line);
+    }
+    if ((word(op, "lambda") || word(op, "defvar") || word(op, "defparameter")) && args.tag == PAIR)
+        return at_line(cons(op, cons(first(args), expand_sequence(rest(args), context, depth + 1))), line);
+    if (word(op, "let*") && args.tag == PAIR) {
+        Value bindings = first(args);
+        if (bindings.tag != NIL && bindings.tag != PAIR) return form;
+        Value expanded = nil();
+        Value *tail = &expanded;
+        for (; bindings.tag == PAIR; bindings = rest(bindings)) {
+            Value binding = first(bindings);
+            if (binding.tag == PAIR)
+                binding = at_line(cons(first(binding),
+                               expand_sequence(rest(binding), context, depth + 1)), form_line(binding));
+            *tail = cons(binding, nil());
+            tail = &tail->as.pair->rest;
+        }
+        return at_line(cons(op, cons(expanded, expand_sequence(rest(args), context, depth + 1))), line);
+    }
+    if (word(op, "setq") || word(op, "setf")) {
+        Value expanded = nil();
+        Value *tail = &expanded;
+        for (size_t i = 0; args.tag == PAIR; args = rest(args), ++i) {
+            Value item = first(args);
+            *tail = cons(i % 2 ? expand_form(item, context, depth + 1) : item, nil());
+            tail = &tail->as.pair->rest;
+        }
+        return at_line(cons(op, expanded), line);
+    }
+    if (op.tag == PAIR) op = expand_form(op, context, depth + 1);
+    return at_line(cons(op, expand_sequence(args, context, depth + 1)), line);
+}
+
+static inline int mentions_macroexpand(Value form) {
+    if (form.tag == SYM) return word(form, "macroexpand");
+    if (starts(form, "quote")) return 0;
+    for (; form.tag == PAIR; form = rest(form))
+        if (mentions_macroexpand(first(form))) return 1;
+    return 0;
+}
+static inline Value expand_program(Value forms) {
+    MacroContext *context = macro_context(1);
+    index_eval_functions(context, forms);
+    Value result = nil(), declarations = nil();
+    Value *tail = &result, *declaration_tail = &declarations;
+    int install = 0;
+    while (forms.tag == PAIR) {
+        Value form = macroexpand_in(first(forms), context);
+        forms = rest(forms);
+        if (starts(form, "progn")) {
+            forms = concatenate(rest(form), forms);
+            continue;
+        }
+        if (starts(form, "defmacro")) register_macro(context, form);
+        else {
+            form = expand_form(form, context, 0);
+            if (starts(form, "defun")) index_eval_functions(context, cons(form, nil()));
+            install |= mentions_macroexpand(form);
+            *tail = cons(form, nil());
+            tail = &tail->as.pair->rest;
+        }
+        if (starts(form, "defmacro") || starts(form, "defun") ||
+            starts(form, "defvar") || starts(form, "defparameter")) {
+            *declaration_tail = cons(form, nil());
+            declaration_tail = &declaration_tail->as.pair->rest;
+        }
+    }
+    if (install) result = cons(list2(symbol("install-macros"), quotation(declarations)), result);
+    return result;
+}
+static inline Value prim_expand_program(const Value *a) { return expand_program(a[0]); }
+static inline Value prim_install_macros(const Value *a) {
+    installed_macros = macro_context(0);
+    index_eval_functions(installed_macros, a[0]);
+    for (Value forms = a[0]; forms.tag == PAIR; forms = rest(forms))
+        if (starts(first(forms), "defmacro")) register_macro(installed_macros, first(forms));
+    return nil();
+}
+static inline Value prim_macroexpand(const Value *a) {
+    if (active_macros) return macroexpand_in(a[0], active_macros);
+    if (!installed_macros) installed_macros = macro_context(0);
+    installed_macros->expansions = 0;
+    return macroexpand_in(a[0], installed_macros);
+}
+static inline Value prim_macro_error(const Value *a) {
+    if (a[1].tag != SYM)
+        macro_fail(a[0], "macro-error expects a symbol message", "quote a short diagnostic message");
+    macro_fail(a[0], a[1].as.symbol, "check the argument at this macro use");
+}
+static inline Value prim_gensym(const Value *a) {
+    (void)a;
+    char *name = allocate(40);
+    if (active_macros && active_macros->compiling)
+        snprintf(name, 40, "\001G%lu", ++active_macros->serial);
+    else snprintf(name, 40, "\001R%lu", ++runtime_gensyms);
+    return symbol(name);
+}
+
+#endif

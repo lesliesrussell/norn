@@ -1,0 +1,561 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$root"
+export NORN_CC="${CC:-cc}"
+
+link_program() {
+    "$NORN_CC" -arch x86_64 "$1" build/norn-runtime.o -o "$2"
+}
+
+check_program() {
+    ./nornc "$1" -o "$tmp/program.o"
+    link_program "$tmp/program.o" "$tmp/program"
+    "$tmp/program" > "$tmp/actual"
+    cmp "$tmp/expected" "$tmp/actual"
+}
+
+reject() {
+    rm -f "$tmp/rejected.o"
+    if ./nornc -o "$tmp/rejected.o" 2> "$tmp/error"; then
+        echo "unexpected successful compilation" >&2
+        exit 1
+    fi
+    test ! -e "$tmp/rejected.o"
+    grep -F "$1" "$tmp/error" >/dev/null
+}
+
+./nornc bootstrap.norn -o "$tmp/stage3.o"
+file "$tmp/stage3.o" | grep -F 'Mach-O 64-bit object x86_64' >/dev/null
+cmp build/norn-stage2.o "$tmp/stage3.o"
+"$NORN_CC" -arch x86_64 "$tmp/stage3.o" build/norn-driver.o -o "$tmp/stage3"
+"$tmp/stage3" examples/smoke.norn -o "$tmp/stage3-smoke.o"
+link_program "$tmp/stage3-smoke.o" "$tmp/stage3-smoke"
+"$tmp/stage3-smoke" > "$tmp/actual"
+printf '%s\n' '(42 t (norn (works) -7) 21)' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
+# Exercise RIP-relative constants and nested calls with both even and odd
+# argument-vector sizes. Assemble the public text output independently.
+cat > "$tmp/amd64.norn" <<'NORN'
+(defun pack (a b c d e f g h i) (list a b c d e f g h i))
+(defun make-call (a) (lambda (b) (pack a b 3 4 5 6 7 8 'nine)))
+(prin1 (funcall (make-call -9223372036854775808) (+ 1 1)))
+(terpri)
+NORN
+./nornc "$tmp/amd64.norn" > "$tmp/amd64.s"
+"$NORN_CC" -arch x86_64 -c "$tmp/amd64.s" -o "$tmp/amd64.o"
+link_program "$tmp/amd64.o" "$tmp/amd64"
+"$tmp/amd64" > "$tmp/actual"
+printf '%s\n' '(-9223372036854775808 2 3 4 5 6 7 8 nine)' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
+printf '%s\n' '(10 after 4 5 7 t nil changed 3 1 nil nil t t (mixedcase |MixedCase| |two words| |123|))' > "$tmp/expected"
+check_program tests/common-lisp.norn
+printf '%s\n' '(t t ((1 2) (1 2)) (1 2) 1 (1 2))' '((3) (1 2) (1 2))' > "$tmp/expected"
+check_program tests/shared-lists.norn
+
+reject 'expected a binding name' <<'NORN'
+(let* ((xs (list 1))) (setf (car xs) 2))
+NORN
+reject 'unbound symbol' <<'NORN'
+(let* ((x unknown)) x)
+NORN
+reject 'duplicate parameter' <<'NORN'
+(lambda (x x) x)
+NORN
+reject 'argument type mismatch' <<'NORN'
+(+ 'norn 1)
+NORN
+reject 'application expects a function' <<'NORN'
+(funcall (if t 3 'norn) 4)
+NORN
+reject 'wrong number of arguments' <<'NORN'
+(defun unary (x) x)
+(unary)
+NORN
+
+# An explicit move on a predicate-refined Copy value leaves it available.
+./nornc -o "$tmp/refined.o" <<'NORN'
+(defun duplicate-copy (x)
+  (cond ((integerp x) (list (move x) x))
+        ((symbolp x) (list (move x) x))))
+(prin1 (list (duplicate-copy 42) (duplicate-copy 'norn)))
+(terpri)
+NORN
+link_program "$tmp/refined.o" "$tmp/refined"
+"$tmp/refined" > "$tmp/actual"
+printf '%s\n' '((42 42) (norn norn))' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
+# Mixed lists returned by read can be shared too.
+./nornc -o "$tmp/dynamic.o" <<'NORN'
+(defun take-twice (x) (list x x))
+(prin1 (take-twice (read)))
+(terpri)
+NORN
+link_program "$tmp/dynamic.o" "$tmp/dynamic"
+printf '%s\n' '42' | "$tmp/dynamic" > "$tmp/actual"
+printf '%s\n' '(42 42)' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+printf '%s\n' '(1 2)' | "$tmp/dynamic" > "$tmp/actual"
+printf '%s\n' '((1 2) (1 2))' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
+./nornc -o "$tmp/runtime-type.o" <<'NORN'
+(defun add-one (x) (+ x 1))
+(add-one 'norn)
+NORN
+link_program "$tmp/runtime-type.o" "$tmp/runtime-type"
+if "$tmp/runtime-type" 2> "$tmp/error"; then
+    echo "expected a runtime type error" >&2
+    exit 1
+fi
+grep -F 'expected an integer' "$tmp/error" >/dev/null
+
+printf '%s\n' 'Native bootstrap, Common Lisp forms, and shared-list checks passed.'
+
+cat > "$tmp/typed.norn" <<'NORN'
+(declaim (ftype (function (integer) boolean) even-positive-p)
+         (ftype (function (integer) integer) fib))
+(defun even-positive-p (x)
+  (if (< x 1) nil (= x 2)))
+(defun fib (n)
+  (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(let* ((input (read)))
+  (if (integerp input)
+      (prin1 (list (even-positive-p input) (fib input)))
+      (error '|expected an integer input|)))
+(terpri)
+NORN
+./nornc "$tmp/typed.norn" > "$tmp/typed.s"
+grep -F 'L_norn_scalar0:' "$tmp/typed.s" >/dev/null
+grep -F 'L_norn_scalar1:' "$tmp/typed.s" >/dev/null
+./nornc "$tmp/typed.norn" -o "$tmp/typed.o"
+link_program "$tmp/typed.o" "$tmp/typed"
+printf '%s\n' 8 | "$tmp/typed" > "$tmp/actual"
+printf '%s\n' '(nil 21)' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
+reject 'argument type mismatch' <<'NORN'
+(declaim (ftype (function (integer) integer) typed))
+(defun typed (x) x)
+(typed (read))
+NORN
+reject 'return type does not match ftype' <<'NORN'
+(declaim (ftype (function (integer) boolean) typed))
+(defun typed (x) x)
+NORN
+reject 'ftype parameter count differs from defun' <<'NORN'
+(declaim (ftype (function (integer integer) integer) typed))
+(defun typed (x) x)
+NORN
+
+./nornc -o "$tmp/overflow.o" <<'NORN'
+(declaim (ftype (function (integer) integer) increment))
+(defun increment (x) (+ x 1))
+(increment 9223372036854775807)
+NORN
+link_program "$tmp/overflow.o" "$tmp/overflow"
+if "$tmp/overflow" 2> "$tmp/error"; then
+    echo "expected an overflow error from unboxed arithmetic" >&2
+    exit 1
+fi
+grep -F 'integer overflow' "$tmp/error" >/dev/null
+
+cat > "$tmp/unguarded.norn" <<'NORN'
+(declaim (ftype (function (sexp) integer) unpack))
+(defun unpack (value)
+  (+ value 1))
+NORN
+if ./nornc "$tmp/unguarded.norn" -o "$tmp/unguarded.o" 2> "$tmp/error"; then
+    echo "expected rejection of an unguarded sexp" >&2
+    exit 1
+fi
+test ! -e "$tmp/unguarded.o"
+grep -F "$tmp/unguarded.norn:2: in unpack: argument type mismatch" "$tmp/error" >/dev/null
+grep -F 'guard mixed data with a predicate' "$tmp/error" >/dev/null
+
+./nornc -o "$tmp/guarded.o" <<'NORN'
+(declaim (ftype (function (sexp) integer) unpack))
+(defun unpack (value)
+  (if (integerp value)
+      (+ value 1)
+      (error '|expected an integer|)))
+(prin1 (unpack (read)))
+(terpri)
+NORN
+link_program "$tmp/guarded.o" "$tmp/guarded"
+printf '%s\n' 4 | "$tmp/guarded" > "$tmp/actual"
+printf '%s\n' 5 > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
+./nornc -o "$tmp/initialization.o" <<'NORN'
+(declaim (ftype (function (integer) integer) early late))
+(defun early (x) (late x))
+(early 42)
+(defun late (x) x)
+NORN
+link_program "$tmp/initialization.o" "$tmp/initialization"
+if "$tmp/initialization" 2> "$tmp/error"; then
+    echo "expected the scalar call to honor definition order" >&2
+    exit 1
+fi
+grep -F 'global used before initialization' "$tmp/error" >/dev/null
+
+printf '%s\n' 'Typed declarations and scalar native code checks passed.'
+
+cat > "$tmp/macros.norn" <<'NORN'
+(defun add-one (x) (+ x 1))
+(defun make-increment (value) `(+ ,value ,(add-one 1)))
+(defmacro increment-twice (value) (make-increment value))
+(defmacro with-temporary (value &body body)
+  (let* ((temporary (gensym)))
+    `(let* ((,temporary ,value)) (list ,temporary ,@body))))
+(defmacro discard (ignored value) value)
+(defmacro assert-positive (value)
+  (if (< value 1) (macro-error value '|expected a positive literal|) value))
+(let* ((temporary 5) (value 7))
+  (prin1 (list (increment-twice value)
+               (with-temporary 8 temporary value)
+               (when t (discard (not-defined 0) 11))
+               (unless nil (assert-positive 17))
+               (cond ((+ 1 2)) (t 0))
+               `(a ,value ,@'(x y) `(z ,value ,,value))
+               (macroexpand '(increment-twice 4))
+               (macroexpand (list 'increment-twice 6))))
+  (terpri))
+NORN
+printf '%s\n' '(9 (8 5 7) 11 17 3 (a 7 x y (quasiquote (z (unquote value) (unquote 7)))) (+ 4 2) (+ 6 2))' > "$tmp/expected"
+check_program "$tmp/macros.norn"
+
+cat > "$tmp/macro-error.norn" <<'NORN'
+(defmacro checked-column (name)
+  (if (eql name 'age) name (macro-error name '|unknown column|)))
+(checked-column
+  agge)
+NORN
+if "$tmp/stage3" "$tmp/macro-error.norn" -o "$tmp/macro-error.o" 2> "$tmp/error"; then
+    echo "expected macro to reject a misspelled column" >&2
+    exit 1
+fi
+test ! -e "$tmp/macro-error.o"
+grep -F "$tmp/macro-error.norn:4: unknown column" "$tmp/error" >/dev/null
+grep -F 'help:' "$tmp/error" >/dev/null
+
+reject 'unquote outside quasiquote' <<'NORN'
+,invalid
+NORN
+
+printf '%s\n' 'Macro expansion and source diagnostics passed.'
+
+printf '%s\n' '(29 17)' > "$tmp/expected"
+check_program examples/pattern-matcher.norn
+printf '%s\n' '((alice chicago) (carol seattle))' > "$tmp/expected"
+check_program examples/query.norn
+
+{
+    cat examples/query.norn
+    printf '%s\n' '(select people' '  (name ctiy))'
+} > "$tmp/query-error.norn"
+line=$(wc -l < "$tmp/query-error.norn" | tr -d ' ')
+if ./nornc "$tmp/query-error.norn" -o "$tmp/query-error.o" 2> "$tmp/error"; then
+    echo "expected the query macro to reject the misspelled column" >&2
+    exit 1
+fi
+grep -F "$tmp/query-error.norn:$line: unknown column" "$tmp/error" >/dev/null
+test ! -e "$tmp/query-error.o"
+
+./nornc tests/tail-calls.norn -o "$tmp/tail-calls.o"
+link_program "$tmp/tail-calls.o" "$tmp/tail-calls"
+(ulimit -s 256; "$tmp/tail-calls") > "$tmp/actual"
+printf '%s\n' '(100000000 t 42 (50000) 42 (10 48))' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+printf '%s\n' 'Tail calls passed with a 256 KiB stack.'
+
+cat > "$tmp/higher-order.norn" <<'NORN'
+(declaim
+  (ftype (function (integer) integer) increment)
+  (ftype (function ((function (integer) integer) integer) integer) apply-one))
+(defun increment (n) (+ n 1))
+(defun apply-one (f n) (funcall f n))
+(prin1 (apply-one #'increment 41))
+(terpri)
+NORN
+printf '%s\n' 42 > "$tmp/expected"
+check_program "$tmp/higher-order.norn"
+
+reject 'argument type mismatch' <<'NORN'
+(declaim (ftype (function (integer) integer) increment))
+(defun increment (n) (+ n 1))
+(let* ((f #'increment)) (funcall f 'wrong))
+NORN
+
+reject 'argument type mismatch' <<'NORN'
+(declaim
+  (ftype (function (boolean) boolean) invert)
+  (ftype (function ((function (integer) integer) integer) integer) apply-one))
+(defun invert (x) (if x nil t))
+(defun apply-one (f n) (funcall f n))
+(apply-one #'invert 1)
+NORN
+
+cat > "$tmp/local-types.norn" <<'NORN'
+(declaim (ftype (function (integer) (function (integer) integer)) make-adder))
+(defun make-adder (x)
+  (lambda (y)
+    (declare (type integer y))
+    (+ x y)))
+(prin1 (funcall (make-adder 40) 2))
+(terpri)
+NORN
+printf '%s\n' 42 > "$tmp/expected"
+check_program "$tmp/local-types.norn"
+
+reject 'argument type mismatch' <<'NORN'
+((lambda (x) (declare (type integer x)) (+ x 1)) 'wrong)
+NORN
+
+reject 'argument type mismatch' <<'NORN'
+(+ (read) 1)
+NORN
+
+printf '%s\n' 'Higher-order signatures, local declarations, and mixed-data checks passed.'
+
+reject 'assignment type does not match declaration' <<'NORN'
+(declaim (ftype (function (integer) sexp) capture))
+(defun capture (n)
+  (let* ((read-n (lambda () (+ n 1))))
+    (setq n 'wrong)
+    (funcall read-n)))
+NORN
+
+printf '%s\n' '(55 ("hello") ((1 2 3)))' > "$tmp/expected"
+check_program tests/typed-lists.norn
+./nornc tests/typed-lists.norn > "$tmp/typed-lists.s"
+awk '
+    /^L_norn_scalar[0-9]+:/ { worker=1; count++ }
+    /^L_norn_scalar_end[0-9]+:/ { worker=0 }
+    worker && /callq _nr_(box|integer|boolean|string|cons|bind|local|apply)/ { exit 1 }
+    END { if (count != 4) exit 1 }
+' "$tmp/typed-lists.s"
+grep -F 'callq _nr_word_cons' "$tmp/typed-lists.s" >/dev/null
+grep -F 'callq _nr_word_car' "$tmp/typed-lists.s" >/dev/null
+
+reject 'list element type mismatch' <<'NORN'
+(declaim (ftype (function () (list-of integer)) invalid))
+(defun invalid () (cons "wrong" (the (list-of integer) nil)))
+NORN
+
+printf '%s\n' '((2 3 4) ("after" "unchanged") (1 "nested" (3)))' > "$tmp/expected"
+check_program tests/map.norn
+
+printf '%s\n' '(42 42)' > "$tmp/expected"
+check_program tests/typed-closure.norn
+./nornc tests/typed-closure.norn > "$tmp/typed-closure.s"
+awk '
+    /^L_norn_word_lambda[0-9]+:/ { worker=1; count++ }
+    /^L_norn_word_lambda_resume[0-9]+:/ { worker=0 }
+    worker && /callq _nr_(box|integer|boolean|string|bind|local|apply)/ { exit 1 }
+    END { if (count != 1) exit 1 }
+' "$tmp/typed-closure.s"
+grep -F 'callq _nr_word_target' "$tmp/typed-closure.s" >/dev/null
+printf '%s\n' 'Word-representation list and closure tests passed.'
+
+printf '%s\n' '((11 21) ("norn") ((11 21)))' > "$tmp/expected"
+check_program tests/specialization.norn
+./nornc tests/specialization.norn > "$tmp/specialization.s"
+awk '
+    /^L_norn_scalar[0-2]:/ { worker=1; count++ }
+    /^L_norn_specialization_entry[0-2]:/ { worker=0; entries++ }
+    /^L_norn_scalar_boxed[0-2]:/ { exit 1 }
+    worker && /callq _nr_word_cons/ { constructors++ }
+    worker && /callq _nr_word_target/ { typed_calls++ }
+    worker && /callq _nr_(apply|box|integer|boolean|string|bind|local|list_)/ { exit 1 }
+    END { if (count != 3 || entries != 3 || constructors != 3 || typed_calls != 3) exit 1 }
+' "$tmp/specialization.s"
+
+reject 'wrong number of type arguments' <<'NORN'
+(declaim (ftype (forall (a b) (function (a) b)) generic))
+(defun generic (x) x)
+(specialize generic (fixnum))
+NORN
+
+cat > "$tmp/typed-effects.norn" <<'NORN'
+(declaim (ftype (function (fixnum) fixnum) show-and-increment))
+(defun show-and-increment (n)
+  (prin1 n)
+  (terpri)
+  (+ n 1))
+(prin1 (show-and-increment 41))
+(terpri)
+NORN
+printf '%s\n' 41 42 > "$tmp/expected"
+check_program "$tmp/typed-effects.norn"
+./nornc "$tmp/typed-effects.norn" > "$tmp/typed-effects.s"
+awk '
+    /^L_norn_scalar0:/ { worker=1; count++ }
+    /^L_norn_scalar_end0:/ { worker=0 }
+    worker && /callq _nr_print_word/ { printed++ }
+    worker && /callq _nr_(apply|box|integer)/ { exit 1 }
+    END { if (count != 1 || printed != 1) exit 1 }
+' "$tmp/typed-effects.s"
+printf '%s\n' 'Generic word specialization and typed effects passed.'
+
+printf '%s\n' 83 > "$tmp/expected"
+check_program tests/typed-mutation.norn
+./nornc tests/typed-mutation.norn > "$tmp/typed-mutation.s"
+grep -F 'callq _nr_word_cell' "$tmp/typed-mutation.s" >/dev/null
+awk '
+    /^L_norn_word_lambda[0-9]+:/ { worker=1; count++ }
+    /^L_norn_word_lambda_resume[0-9]+:/ { worker=0 }
+    worker && /callq _nr_(apply|box|integer|bind|assign)/ { exit 1 }
+    END { if (count != 1) exit 1 }
+' "$tmp/typed-mutation.s"
+printf '%s\n' 'Typed mutable closures passed.'
+
+./nornc tests/callback-abi.norn -o "$tmp/callback-abi.o"
+link_program "$tmp/callback-abi.o" "$tmp/callback-abi"
+(ulimit -s 256; "$tmp/callback-abi") > "$tmp/actual"
+printf '%s\n' '(42 0 42)' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
+./nornc tests/callback-abi.norn > "$tmp/callback-abi.s"
+awk '
+    /^L_norn_scalar1:/ { worker=1; count++ }
+    /^L_norn_scalar_end1:/ { worker=0 }
+    worker && /jmp \*%rax/ { transfers++ }
+    worker && /_nr_(apply|box|bind|local)/ { exit 1 }
+    END { if (count != 1 || transfers != 1) exit 1 }
+' "$tmp/callback-abi.s"
+
+./nornc -o "$tmp/signature-mismatch.o" <<'NORN'
+(declaim (ftype (function (boolean) boolean) invert)
+         (ftype (function () sexp) store)
+         (ftype (function (sexp) integer) recover))
+(defun invert (value) (if value nil t))
+(defun store () (function-to-sexp #'invert))
+(defun recover (value)
+  (funcall (sexp-to-function (function (integer) integer) value) 42))
+(recover (store))
+NORN
+link_program "$tmp/signature-mismatch.o" "$tmp/signature-mismatch"
+if "$tmp/signature-mismatch" 2> "$tmp/error"; then
+    echo 'expected a dynamic function signature mismatch' >&2
+    exit 1
+fi
+grep -F 'function signature mismatch' "$tmp/error" >/dev/null
+grep -F 'wrapping lambda' "$tmp/error" >/dev/null
+
+reject 'Use a wrapping lambda' <<'NORN'
+(declaim (ftype (function (boolean) boolean) invert)
+         (ftype (function ((function (integer) integer)) integer) apply-one))
+(defun invert (x) (if x nil t))
+(defun apply-one (f) (funcall f 1))
+(apply-one #'invert)
+NORN
+
+./nornc bootstrap.norn > "$tmp/whole-compiler.s"
+if grep -E '^L_norn_(scalar_boxed|word_lambda_boxed)' "$tmp/whole-compiler.s" >/dev/null; then
+    echo 'found a second native entry in the compiler' >&2
+    exit 1
+fi
+printf '%s\n' 'Exact callback signatures and 100 million indirect tail calls passed.'
+
+./nornc tests/checked-list.norn -o "$tmp/checked-list.o"
+link_program "$tmp/checked-list.o" "$tmp/checked-list"
+printf '%s\n' '(4 -2)' nil '((1 2) nil (3))' | "$tmp/checked-list" > "$tmp/actual"
+printf '%s\n' '((4 -2) 4 nil)' '((1 2) nil (3))' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
+if printf '%s\n' '(4 "wrong")' nil nil | "$tmp/checked-list" 2> "$tmp/error"; then
+    echo 'expected checked-list to reject a malformed element' >&2
+    exit 1
+fi
+grep -F 'element [2]: expected a fixnum' "$tmp/error" >/dev/null
+
+if printf '%s\n' '(4)' nil '((1) ("wrong"))' | "$tmp/checked-list" > /dev/null 2> "$tmp/error"; then
+    echo 'expected checked-list to reject a malformed nested element' >&2
+    exit 1
+fi
+grep -F 'element [2][1]: expected a fixnum' "$tmp/error" >/dev/null
+
+reject 'return type does not match ftype' <<'NORN'
+(declaim (ftype (function (sexp) fixnum) unchecked))
+(defun unchecked (value) (if (consp value) (car value) 0))
+NORN
+printf '%s\n' 'Explicit checked-list copies and mixed-list views passed.'
+
+./nornc tests/rest-parameters.norn -o "$tmp/rest.o"
+link_program "$tmp/rest.o" "$tmp/rest"
+(ulimit -s 256; "$tmp/rest") > "$tmp/actual"
+printf '%s\n' 86 42 > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+printf '%s\n' 'Rest arguments, apply, and indirect rest tail calls passed.'
+
+reject 'asserted type does not match expression' <<'NORN'
+(declaim (ftype (function (&rest fixnum) fixnum) rest-int))
+(defun rest-int (&rest items) (if (null items) 0 (car items)))
+(rest-int 'wrong)
+NORN
+
+cat > "$tmp/abi-batch.norn" <<'NORN'
+(declaim (ftype (function () fixnum) wrong-first wrong-second))
+(defun wrong-first () 'first)
+(defun wrong-second () "second")
+NORN
+if NORN_ABI_AUDIT=1 ./nornc "$tmp/abi-batch.norn" > /dev/null 2> "$tmp/abi-batch.log"; then
+    echo "ABI audit accepted mismatched signatures" >&2
+    exit 1
+fi
+grep -F 'in wrong-first: expected integer, actual symbol' "$tmp/abi-batch.log" >/dev/null
+grep -F 'in wrong-second: expected integer, actual string' "$tmp/abi-batch.log" >/dev/null
+grep -Eq '^ABI mismatches: [2-9][0-9]*$' "$tmp/abi-batch.log"
+
+./nornc tests/sexp-widening.norn -o "$tmp/sexp-widening.o"
+link_program "$tmp/sexp-widening.o" "$tmp/sexp-widening"
+(ulimit -s 256; "$tmp/sexp-widening") > "$tmp/actual"
+printf '%s\n' '42' '(1 2)' '(1 a nil)' '9' '(1 t a "s" nil)' '(3 4)' '(5 b)' '(c)' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
+reject 'argument cannot widen to sexp' <<'NORN'
+(declaim (ftype (function (sexp) sexp) keep)
+         (ftype (function () sexp) bad))
+(defun keep (x) x)
+(defun bad () (keep (list 1 2)))
+NORN
+
+reject 'argument type mismatch' <<'NORN'
+(declaim (ftype (function (fixnum) fixnum) keep-int)
+         (ftype (function (sexp) fixnum) bad))
+(defun keep-int (x) x)
+(defun bad (x) (keep-int x))
+NORN
+
+reject 'return type does not match ftype' <<'NORN'
+(declaim (ftype (function () fixnum) count)
+         (ftype (function () sexp) bad))
+(defun count () 1)
+(defun bad () (count))
+NORN
+
+./nornc -o "$tmp/mixed-element.o" <<'NORN'
+(declaim (ftype (function () (list-of fixnum)) bad-list))
+(defun bad-list () (checked-list (list-of fixnum) (to-sexp (list 1 'a nil))))
+(to-sexp (bad-list))
+NORN
+link_program "$tmp/mixed-element.o" "$tmp/mixed-element"
+if "$tmp/mixed-element" 2> "$tmp/error"; then
+    echo 'expected a checked conversion to reject the mixed list' >&2
+    exit 1
+fi
+grep -F 'element [2]: expected a fixnum' "$tmp/error" >/dev/null
+printf '%s\n' 'S-expression widening, typed list inference, and widening before tail calls passed.'
+
+reject 'Add a function type declaration' <<'NORN'
+(let* ((f #'list))
+  (funcall f))
+NORN

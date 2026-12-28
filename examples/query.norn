@@ -1,0 +1,54 @@
+(defvar *query-schemas* nil)
+
+(defmacro def-table (name columns rows)
+  (setq *query-schemas* (cons (cons name columns) *query-schemas*))
+  `(defparameter ,name ,rows))
+
+(defun query-schema (name schemas)
+  (if (null schemas)
+      (macro-error name '|unknown table|)
+      (let* ((entry (car schemas)))
+        (if (consp entry)
+            (if (eql name (car entry)) (cdr entry)
+                (query-schema name (cdr schemas)))
+            (macro-error entry '|invalid table schema|)))))
+(defun query-cell (name columns row)
+  (cond ((null columns) (macro-error name '|unknown column|))
+        ((eql name (car columns)) `(car ,row))
+        (t (query-cell name (cdr columns) `(cdr ,row)))))
+
+(defun query-columns (names columns row)
+  (if names (cons (query-cell (car names) columns row)
+                  (query-columns (cdr names) columns row))))
+
+(defun query-filter (condition columns row)
+  (if condition
+      (let* ((op (car condition)))
+        (if (eql op '=)
+            `(eql ,(query-cell (car (cdr condition)) columns row)
+                  ',(car (cdr (cdr condition))))
+            (macro-error condition '|expected an equality condition|)))
+      t))
+
+(defmacro select (table columns &rest condition)
+  (let* ((schema (query-schema table *query-schemas*))
+         (walker (gensym)) (self (gensym))
+         (rows (gensym)) (row (gensym)) (rest-rows (gensym))
+         (fields (query-columns columns schema row))
+         (filter (query-filter (car condition) schema row)))
+    `(let* ((,walker
+             (lambda (,self ,rows)
+               (when ,rows
+                 (let* ((,row (car ,rows))
+                        (,rest-rows (funcall ,self ,self (cdr ,rows))))
+                   (if (consp ,row)
+                       (if ,filter
+                           (cons (list ,@fields) ,rest-rows)
+                           ,rest-rows)
+                       (error '|expected a query row|)))))))
+       (funcall ,walker ,walker ,table))))
+
+(def-table people (name age city)
+  '((alice 42 chicago) (bob 34 boston) (carol 42 seattle)))
+(prin1 (select people (name city) (= age 42)))
+(terpri)

@@ -1,0 +1,26 @@
+(declaim (ftype (function (fixnum &rest fixnum) fixnum) sum-rest))
+(defun sum-rest (acc &rest items)
+  (if (null items) acc
+      (apply #'sum-rest (+ acc (car items)) (cdr items))))
+
+(declaim (ftype (function (&rest fixnum) fixnum) sum))
+(defun sum (&rest items) (apply #'sum-rest 0 items))
+
+(declaim (ftype (function () fixnum) check-rest))
+(defun check-rest ()
+  (let* ((f #'sum-rest)
+         (items (cons 7 (the (list-of fixnum) nil))))
+    (+ (+ (+ (sum) (sum 1)) (funcall f 2 3))
+       (+ (sum 1 2 3 4 5 6 7 8 9 10)
+          (+ (apply f 0 items) (apply f 0 11 items))))))
+
+(declaim (ftype (function (fixnum &rest fixnum) fixnum) rest-even rest-odd))
+(defun rest-even (n &rest unused)
+  (if (= n 0) 42 (funcall #'rest-odd (- n 1))))
+(defun rest-odd (n &rest unused)
+  (if (= n 0) 42 (funcall #'rest-even (- n 1))))
+
+(prin1 (to-sexp (check-rest)))
+(terpri)
+(prin1 (to-sexp (rest-even 100000000)))
+(terpri)

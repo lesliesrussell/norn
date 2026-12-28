@@ -1,0 +1,675 @@
+#ifndef NORN_RUNTIME_H
+#define NORN_RUNTIME_H
+
+#include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct ArenaBlock ArenaBlock;
+struct ArenaBlock {
+    ArenaBlock *next;
+    size_t used, capacity;
+    max_align_t data[];
+};
+static ArenaBlock *arena;
+
+static const char *source_filename = "<stdin>";
+static size_t source_line;
+static const char *source_function;
+static int evaluating_macro;
+
+static inline _Noreturn void fail(const char *message) {
+    if (evaluating_macro) {
+        fprintf(stderr, "%s:%zu: %s during macro evaluation\n", source_filename,
+                source_line ? source_line : 1, message);
+        fputs("help: check the arguments and predicates in the macro body\n", stderr);
+    } else fprintf(stderr, "norn: %s\n", message);
+    exit(1);
+}
+
+static inline void *allocate(size_t size) {
+    const size_t align = _Alignof(max_align_t);
+    if (size > SIZE_MAX - sizeof(ArenaBlock) - align) fail("allocation too large");
+    size = (size + align - 1) / align * align;
+    if (!arena || size > arena->capacity - arena->used) {
+        size_t capacity = size > 65536 ? size : 65536;
+        ArenaBlock *block = malloc(sizeof(*block) + capacity);
+        if (!block) fail("out of memory");
+        *block = (ArenaBlock){arena, 0, capacity};
+        arena = block;
+    }
+    void *result = (char *)arena->data + arena->used;
+    arena->used += size;
+    return result;
+}
+
+static inline void release_arena(void) {
+    while (arena) {
+        ArenaBlock *next = arena->next;
+        free(arena);
+        arena = next;
+    }
+}
+
+typedef struct Value Value;
+typedef struct Env Env;
+typedef Value (*Body)(Env *, const Value *);
+typedef Value (*Primitive)(const Value *);
+typedef uint64_t (*WordBody)(const uint64_t *, const uint64_t *);
+enum Tag { UNSET, NIL, INT, SYM, STR, PAIR, TYPED_LIST, FN, END };
+struct Value {
+    enum Tag tag;
+    union {
+        int64_t integer;
+        const char *symbol;
+        const char *string;
+        struct Pair *pair;
+        struct TypedList *typed_list;
+        struct Function *function;
+    } as;
+    size_t source_line;
+};
+struct Pair { Value first, rest; };
+struct WordPair { uint64_t head; struct WordPair *tail; };
+struct TypedList { struct WordPair *head; uint64_t element_type; };
+enum WordType { WORD_INT = 1, WORD_BOOL, WORD_SYMBOL, WORD_STRING, WORD_LIST };
+static const uint64_t WORD_TYPE_BASE = 8;
+
+struct Function {
+    size_t arity;
+    Body body;
+    Primitive primitive;
+    Env *env;
+    WordBody word;
+    const char *signature;
+    int sexp_interface;
+    struct EvalFunction *interpreted;
+};
+struct Env { int id; Value value; Env *outer; };
+
+static inline Value nil(void) { return (Value){.tag = NIL}; }
+static inline Value integer(int64_t n) { return (Value){.tag = INT, .as.integer = n}; }
+static inline Value symbol(const char *s) { return (Value){.tag = SYM, .as.symbol = s}; }
+static inline Value string(const char *s) { return (Value){.tag = STR, .as.string = s}; }
+static inline Value cons(Value first, Value rest) {
+    if (rest.tag != NIL && rest.tag != PAIR && rest.tag != TYPED_LIST) fail("cons expects a list tail");
+    struct Pair *p = allocate(sizeof(*p));
+    *p = (struct Pair){.first = first, .rest = rest};
+    return (Value){.tag = PAIR, .as.pair = p};
+}
+static inline Value first(Value v) {
+    if (v.tag != PAIR) fail("first expects a nonempty list");
+    return v.as.pair->first;
+}
+static inline Value rest(Value v) {
+    if (v.tag != PAIR) fail("rest expects a nonempty list");
+    return v.as.pair->rest;
+}
+static inline int64_t number(Value v) {
+    if (v.tag != INT) fail("expected an integer");
+    return v.as.integer;
+}
+static inline int truth(Value v) {
+    return v.tag != NIL;
+}
+static inline Value boolean(int value) { return value ? symbol("t") : nil(); }
+static inline Value typed_list(struct WordPair *head, uint64_t element_type) {
+    if (!head) return nil();
+    struct TypedList *view = allocate(sizeof(*view));
+    *view = (struct TypedList){head, element_type};
+    return (Value){.tag = TYPED_LIST, .as.typed_list = view};
+}
+static inline Value unpack_word(uint64_t bits, uint64_t type) {
+    switch (type % WORD_TYPE_BASE) {
+    case WORD_INT: return integer((int64_t)bits);
+    case WORD_BOOL: return boolean(bits != 0);
+    case WORD_SYMBOL: return bits ? symbol((const char *)(uintptr_t)bits) : nil();
+    case WORD_STRING: return string((const char *)(uintptr_t)bits);
+    case WORD_LIST: return typed_list((struct WordPair *)(uintptr_t)bits, type / WORD_TYPE_BASE);
+    default: fail("invalid word type");
+    }
+}
+static inline Env *bind(Env *outer, int id, Value value) {
+    Env *env = allocate(sizeof(*env));
+    *env = (Env){id, value, outer};
+    return env;
+}
+static inline Value *slot(Env *env, int id) {
+    for (; env; env = env->outer) if (env->id == id) return &env->value;
+    fail("missing lexical binding");
+}
+static inline Value lookup(Env *env, int id) { return *slot(env, id); }
+static inline Value global(Value v) {
+    if (v.tag == UNSET) fail("global used before initialization");
+    return v;
+}
+static inline Value closure(size_t arity, Body body, Env *env) {
+    struct Function *f = allocate(sizeof(*f));
+    *f = (struct Function){.arity = arity, .body = body, .env = env};
+    return (Value){.tag = FN, .as.function = f};
+}
+static inline Value apply(Value v, size_t argc, const Value *argv) {
+    if (v.tag != FN) fail("application expects a function");
+    struct Function *f = v.as.function;
+    if (f->arity != argc) fail("wrong number of arguments");
+    if (f->primitive) return f->primitive(argv);
+    return f->body(f->env, argv);
+}
+
+typedef struct { FILE *file; int ch; size_t line; } Reader;
+static inline void advance(Reader *r) {
+    if (r->ch == '\n') ++r->line;
+    r->ch = fgetc(r->file);
+    if (r->ch == EOF && ferror(r->file)) fail("source read failed");
+}
+static inline _Noreturn void read_error(Reader *r, const char *message) {
+    fprintf(stderr, "%s:%zu: %s\n", source_filename, r->line, message);
+    fputs("help: check the form and its delimiters at this line\n", stderr);
+    exit(1);
+}
+static inline int delimiter(int ch) {
+    return ch == EOF || isspace(ch) || ch == '(' || ch == ')' || ch == '\'' || ch == ';' || ch == '|' || ch == '#' || ch == '`' || ch == ',' || ch == '"';
+}
+static inline void whitespace(Reader *r) {
+    while (r->ch != EOF) {
+        if (isspace(r->ch)) advance(r);
+        else if (r->ch == ';') {
+            while (r->ch != EOF && r->ch != '\n') advance(r);
+        } else break;
+    }
+}
+static inline int integer_token(const char *token) {
+    const unsigned char *digits = (const unsigned char *)token;
+    if (*digits == '+' || *digits == '-') ++digits;
+    const unsigned char *end = digits;
+    while (isdigit(*end)) ++end;
+    return end != digits && *end == 0;
+}
+static inline Value read_form(Reader *r, unsigned depth) {
+    if (depth > 1024) read_error(r, "source nesting too deep");
+    whitespace(r);
+    if (r->ch == EOF) return (Value){.tag = END};
+    size_t start_line = r->line;
+    if (r->ch == ')') read_error(r, "unexpected ')'");
+    if (r->ch == '\'' || r->ch == '#' || r->ch == '`' || r->ch == ',') {
+        const char *op;
+        switch (r->ch) {
+        case '\'': op = "quote"; advance(r); break;
+        case '`': op = "quasiquote"; advance(r); break;
+        case ',':
+            advance(r);
+            if (r->ch == '@') {
+                advance(r);
+                op = "unquote-splicing";
+            } else op = "unquote";
+            break;
+        default:
+            advance(r);
+            if (r->ch != '\'') read_error(r, "expected #' reader syntax");
+            advance(r);
+            op = "function";
+        }
+        Value quoted = read_form(r, depth + 1);
+        if (quoted.tag == END) read_error(r, "missing quoted form");
+        Value form = cons(symbol(op), cons(quoted, nil()));
+        form.source_line = start_line;
+        return form;
+    }
+    if (r->ch == '(') {
+        advance(r);
+        Value list = nil();
+        Value *tail = &list;
+        whitespace(r);
+        while (r->ch != ')') {
+            if (r->ch == EOF) read_error(r, "unterminated list");
+            *tail = cons(read_form(r, depth + 1), nil());
+            tail = &tail->as.pair->rest;
+            whitespace(r);
+        }
+        advance(r);
+        list.source_line = start_line;
+        return list;
+    }
+    if (r->ch == '"') {
+        advance(r);
+        size_t size = 0, capacity = 32;
+        char *text = allocate(capacity);
+        while (r->ch != '"') {
+            if (r->ch == '\\') advance(r);
+            if (r->ch == EOF || r->ch == 0) read_error(r, "unterminated string");
+            if (size == capacity - 1) {
+                if (capacity > SIZE_MAX / 2) fail("string too long");
+                capacity *= 2;
+                char *next = allocate(capacity);
+                memcpy(next, text, size);
+                text = next;
+            }
+            text[size++] = (char)r->ch;
+            advance(r);
+        }
+        advance(r);
+        text[size] = 0;
+        Value value = string(text);
+        value.source_line = start_line;
+        return value;
+    }
+    int escaped = r->ch == '|';
+    if (escaped) advance(r);
+    size_t length = 0, capacity = 32;
+    char *token = allocate(capacity);
+    while (escaped ? r->ch != '|' : !delimiter(r->ch)) {
+        if (r->ch == EOF) read_error(r, "unterminated escaped symbol");
+        if (r->ch == 0 || r->ch == 1) read_error(r, "reserved control byte in source");
+        if (length == capacity - 1) {
+            if (capacity > SIZE_MAX / 2) fail("token too large");
+            capacity *= 2;
+            char *larger = allocate(capacity);
+            memcpy(larger, token, length);
+            token = larger;
+        }
+        if (escaped && r->ch == '\\') {
+            advance(r);
+            if (r->ch == EOF || r->ch == 0 || r->ch == 1) read_error(r, "invalid symbol escape");
+        }
+        token[length++] = (char)(escaped ? r->ch : tolower(r->ch));
+        advance(r);
+    }
+    token[length] = 0;
+    if (escaped) advance(r);
+    Value atom;
+    if (strcmp(token, "nil") == 0) atom = nil();
+    else if (escaped) atom = symbol(token);
+    else if (strcmp(token, ".") == 0) read_error(r, "dotted lists are unsupported");
+    else if (!integer_token(token)) atom = symbol(token);
+    else {
+        errno = 0;
+        intmax_t n = strtoimax(token, NULL, 10);
+        if (errno == ERANGE || n < INT64_MIN || n > INT64_MAX)
+            read_error(r, "integer out of range");
+        atom = integer((int64_t)n);
+    }
+    atom.source_line = start_line;
+    return atom;
+}
+
+static inline void print_symbol(const char *name) {
+    if (*name == 1) {
+        printf("#:%s", name + 1);
+        return;
+    }
+    int escaped = !*name || integer_token(name) || strcmp(name, ".") == 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p && !escaped; ++p)
+        escaped = delimiter(*p) || tolower(*p) != *p || *p == '\\';
+    if (!escaped) {
+        fputs(name, stdout);
+        return;
+    }
+    putchar('|');
+    for (; *name; ++name) {
+        if (*name == '|' || *name == '\\') putchar('\\');
+        putchar((unsigned char)*name);
+    }
+    putchar('|');
+}
+static inline void print_value(Value v);
+static inline void print_typed_items(const struct TypedList *list) {
+    for (struct WordPair *p = list->head; p; p = p->tail) {
+        if (p != list->head) putchar(' ');
+        print_value(unpack_word(p->head, list->element_type));
+    }
+}
+static inline void print_value(Value v) {
+    switch (v.tag) {
+    case NIL: fputs("nil", stdout); break;
+    case INT: printf("%" PRId64, v.as.integer); break;
+    case SYM: print_symbol(v.as.symbol); break;
+    case STR:
+        putchar('"');
+        for (const unsigned char *p = (const unsigned char *)v.as.string; *p; ++p) {
+            if (*p == '"' || *p == '\\') putchar('\\');
+            putchar(*p);
+        }
+        putchar('"');
+        break;
+    case FN: fputs("<fn>", stdout); break;
+    case END: fputs("<eof>", stdout); break;
+    case PAIR:
+        putchar('(');
+        while (v.tag == PAIR) {
+            print_value(first(v));
+            v = rest(v);
+            if (v.tag == PAIR || v.tag == TYPED_LIST) putchar(' ');
+        }
+        if (v.tag == TYPED_LIST) print_typed_items(v.as.typed_list);
+        putchar(')');
+        break;
+    case TYPED_LIST:
+        putchar('(');
+        print_typed_items(v.as.typed_list);
+        putchar(')');
+        break;
+    default: fail("invalid value");
+    }
+}
+
+static inline void c_string(const char *s) {
+    putchar('"');
+    for (; *s; ++s) printf("\\%03o", (unsigned char)*s);
+    putchar('"');
+}
+static inline void c_integer(int64_t n) {
+    if (n == INT64_MIN) fputs("INT64_MIN", stdout);
+    else if (n < 0) printf("(-INT64_C(%" PRId64 "))", -n);
+    else printf("INT64_C(%" PRId64 ")", n);
+}
+
+static inline Value prim_add(const Value *a) {
+    int64_t x = number(a[0]), y = number(a[1]);
+    if ((y > 0 && x > INT64_MAX - y) || (y < 0 && x < INT64_MIN - y))
+        fail("integer overflow");
+    return integer(x + y);
+}
+static inline Value prim_sub(const Value *a) {
+    int64_t x = number(a[0]), y = number(a[1]);
+    if ((y > 0 && x < INT64_MIN + y) || (y < 0 && x > INT64_MAX + y))
+        fail("integer overflow");
+    return integer(x - y);
+}
+static inline Value prim_mul(const Value *a) {
+    int64_t x = number(a[0]), y = number(a[1]);
+    if ((y > 0 && (x > INT64_MAX / y || x < INT64_MIN / y)) ||
+        (y < 0 && ((x > 0 && y < INT64_MIN / x) || (x < 0 && x < INT64_MAX / y))))
+        fail("integer overflow");
+    return integer(x * y);
+}
+static inline int64_t checked_divide(int64_t x, int64_t y) {
+    if (!y) fail("division by zero");
+    if (x == INT64_MIN && y == -1) fail("integer overflow");
+    return x / y;
+}
+static inline Value prim_div(const Value *a) {
+    return integer(checked_divide(number(a[0]), number(a[1])));
+}
+static inline Value prim_lt(const Value *a) { return boolean(number(a[0]) < number(a[1])); }
+static inline Value prim_num_eq(const Value *a) { return boolean(number(a[0]) == number(a[1])); }
+static inline Value prim_eql(const Value *a) {
+    Value x = a[0], y = a[1];
+    if (x.tag != y.tag) return nil();
+    switch (x.tag) {
+    case INT: return boolean(x.as.integer == y.as.integer);
+    case SYM: return boolean(strcmp(x.as.symbol, y.as.symbol) == 0);
+    case STR: return boolean(x.as.string == y.as.string);
+    case PAIR: return boolean(x.as.pair == y.as.pair);
+    case TYPED_LIST: return boolean(x.as.typed_list->head == y.as.typed_list->head &&
+                                    x.as.typed_list->element_type == y.as.typed_list->element_type);
+    case FN: return boolean(x.as.function == y.as.function);
+    default: return boolean(1);
+    }
+}
+static inline Value prim_cons(const Value *a) { return cons(a[0], a[1]); }
+static inline Value prim_car(const Value *a) {
+    if (a[0].tag == TYPED_LIST) {
+        struct TypedList *view = a[0].as.typed_list;
+        return unpack_word(view->head->head, view->element_type);
+    }
+    return a[0].tag == NIL ? nil() : first(a[0]);
+}
+static inline Value prim_cdr(const Value *a) {
+    if (a[0].tag == TYPED_LIST) {
+        struct TypedList *view = a[0].as.typed_list;
+        return typed_list(view->head->tail, view->element_type);
+    }
+    return a[0].tag == NIL ? nil() : rest(a[0]);
+}
+typedef struct ListPosition ListPosition;
+struct ListPosition { const ListPosition *parent; size_t index; };
+
+static inline void print_list_position(const ListPosition *position) {
+    if (!position) return;
+    print_list_position(position->parent);
+    fprintf(stderr, "[%zu]", position->index);
+}
+static inline _Noreturn void checked_list_error(const ListPosition *position, const char *expected) {
+    fputs("norn: checked-list: ", stderr);
+    if (position) {
+        fputs("element ", stderr);
+        print_list_position(position);
+        fputs(": ", stderr);
+    }
+    fprintf(stderr, "expected %s\n", expected);
+    exit(1);
+}
+
+static inline struct WordPair *copy_checked_list(Value list, uint64_t type,
+                                                  const ListPosition *position) {
+    struct WordPair *result = NULL;
+    struct WordPair **tail = &result;
+    size_t index = 1;
+    while (list.tag != NIL) {
+        if (list.tag != PAIR && list.tag != TYPED_LIST)
+            checked_list_error(position, "a proper list");
+        Value value = prim_car(&list);
+        ListPosition element = {position, index++};
+        uint64_t word;
+        switch (type % WORD_TYPE_BASE) {
+        case WORD_INT:
+            if (value.tag != INT) checked_list_error(&element, "a fixnum");
+            word = (uint64_t)value.as.integer;
+            break;
+        case WORD_BOOL:
+            if (value.tag != NIL &&
+                (value.tag != SYM || strcmp(value.as.symbol, "t") != 0))
+                checked_list_error(&element, "a boolean");
+            word = value.tag != NIL;
+            break;
+        case WORD_SYMBOL:
+            if (value.tag != SYM && value.tag != NIL)
+                checked_list_error(&element, "a symbol");
+            word = value.tag == SYM ? (uintptr_t)value.as.symbol : 0;
+            break;
+        case WORD_STRING:
+            if (value.tag != STR) checked_list_error(&element, "a string");
+            word = (uintptr_t)value.as.string;
+            break;
+        case WORD_LIST:
+            word = (uintptr_t)copy_checked_list(value, type / WORD_TYPE_BASE, &element);
+            break;
+        default: fail("invalid checked-list element type");
+        }
+        struct WordPair *node = allocate(sizeof(*node));
+        *node = (struct WordPair){word, NULL};
+        *tail = node;
+        tail = &node->tail;
+        list = prim_cdr(&list);
+    }
+    return result;
+}
+
+static inline Value clone(Value v) {
+    if (v.tag != PAIR) return v;
+    Value result = nil();
+    Value *tail = &result;
+    while (v.tag == PAIR) {
+        *tail = cons(clone(first(v)), nil());
+        tail = &tail->as.pair->rest;
+        v = rest(v);
+    }
+    return result;
+}
+static inline Value prim_sexp_list_view(const Value *a) {
+    if (a[0].tag != NIL && a[0].tag != PAIR && a[0].tag != TYPED_LIST)
+        fail("expected a list");
+    return a[0];
+}
+static inline Value prim_to_sexp(const Value *a) { return a[0]; }
+static inline Value prim_clone(const Value *a) { return clone(a[0]); }
+static inline Value prim_null(const Value *a) { return boolean(a[0].tag == NIL); }
+static inline Value prim_consp(const Value *a) { return boolean(a[0].tag == PAIR || a[0].tag == TYPED_LIST); }
+static inline Value prim_symbolp(const Value *a) { return boolean(a[0].tag == SYM || a[0].tag == NIL); }
+static inline Value prim_stringp(const Value *a) { return boolean(a[0].tag == STR); }
+static inline Value prim_string_eq(const Value *a) {
+    if (a[0].tag != STR || a[1].tag != STR) fail("string= expects strings");
+    return boolean(strcmp(a[0].as.string, a[1].as.string) == 0);
+}
+static inline Value prim_integerp(const Value *a) { return boolean(a[0].tag == INT); }
+static inline Value prim_end(const Value *a) { return boolean(a[0].tag == END); }
+static inline Value prim_read(const Value *a) {
+    (void)a;
+    static Reader r = {NULL, ' ', 1};
+    if (!r.file) r.file = stdin;
+    return read_form(&r, 0);
+}
+static inline Value prim_print(const Value *a) { print_value(a[0]); return a[0]; }
+static inline Value prim_newline(const Value *a) { (void)a; putchar('\n'); return nil(); }
+static inline Value prim_emit(const Value *a) {
+    if (a[0].tag != SYM) fail("emit expects a symbol");
+    fputs(a[0].as.symbol, stdout);
+    return nil();
+}
+static inline Value prim_cstr(const Value *a) {
+    if (a[0].tag == STR) c_string(a[0].as.string);
+    else if (a[0].tag == SYM) c_string(a[0].as.symbol);
+    else fail("emit-c-string expects a symbol or string");
+    return nil();
+}
+static inline Value prim_cint(const Value *a) { c_integer(number(a[0])); return nil(); }
+static inline Value prim_syntax_origin(const Value *a) {
+    Value result = a[1];
+    if (a[0].source_line) result.source_line = a[0].source_line;
+    return result;
+}
+
+static inline Value prim_source_context(const Value *a) {
+    Value form = a[0];
+    if (form.source_line) {
+        source_line = form.source_line;
+        source_function = NULL;
+        if (form.tag == PAIR) {
+            Value op = first(form), args = rest(form);
+            if (op.tag == SYM && strcmp(op.as.symbol, "defun") == 0 && args.tag == PAIR) {
+                Value name = first(args);
+                if (name.tag == SYM) source_function = name.as.symbol;
+            }
+        }
+    }
+    return nil();
+}
+
+static size_t abi_mismatches;
+
+static inline Value prim_abi_audit_p(const Value *args) {
+    (void)args;
+    const char *mode = getenv("NORN_ABI_AUDIT");
+    return mode && strcmp(mode, "1") == 0 ? symbol("t") : nil();
+}
+
+static inline void print_abi_type(Value type) {
+    if (type.tag == SYM) {
+        fputs(type.as.symbol, stderr);
+    } else if (type.tag == PAIR) {
+        fputc('(', stderr);
+        while (type.tag == PAIR) {
+            print_abi_type(first(type));
+            type = rest(type);
+            if (type.tag == PAIR) fputc(' ', stderr);
+        }
+        fputc(')', stderr);
+    } else {
+        fputs(type.tag == NIL ? "nil" : "unknown", stderr);
+    }
+}
+
+static inline Value prim_abi_mismatch(const Value *args) {
+    Value form = args[0], types = args[1];
+    fprintf(stderr, "%s:%zu: ", source_filename,
+            form.source_line ? form.source_line : (source_line ? source_line : 1));
+    if (source_function) fprintf(stderr, "in %s: ", source_function);
+    if (form.tag == PAIR && first(form).tag == SYM)
+        fprintf(stderr, "%s: ", first(form).as.symbol);
+    fputs("expected ", stderr);
+    print_abi_type(first(types));
+    fputs(", actual ", stderr);
+    print_abi_type(first(rest(types)));
+    fputc('\n', stderr);
+    ++abi_mismatches;
+    return nil();
+}
+
+static inline Value prim_abi_audit_finish(const Value *args) {
+    (void)args;
+    fprintf(stderr, "ABI mismatches: %zu\n", abi_mismatches);
+    exit(abi_mismatches ? 1 : 0);
+}
+
+static inline Value prim_error(const Value *a) {
+    if (a[0].tag != SYM) fail("error expects a symbol");
+    const char *message = a[0].as.symbol;
+    if (source_line) {
+        fprintf(stderr, "%s:%zu: ", source_filename, source_line);
+        if (source_function) fprintf(stderr, "in %s: ", source_function);
+        fprintf(stderr, "%s\n", message);
+        if (strstr(message, "type"))
+            fputs("help: check the ftype declaration and guard mixed data with a predicate\n", stderr);
+        else if (strstr(message, "move"))
+            fputs("help: borrow before consuming the value, or use the new owner\n", stderr);
+        else
+            fputs("help: check the form and its operands at this line\n", stderr);
+        exit(1);
+    }
+    fail(message);
+}
+
+static inline Value builtin(const char *name);
+static inline Value lookup_builtin(const char *name);
+#include "macro_runtime.h"
+
+#define NORN_PRIMITIVES(X) \
+ X("+", add, 2, INT, INT, INT) X("-", sub, 2, INT, INT, INT) \
+ X("*", mul, 2, INT, INT, INT) X("/", div, 2, INT, INT, INT) \
+ X("truncate", div, 2, INT, INT, INT) \
+ X("<", lt, 2, INT, INT, BOOL) X("=", num_eq, 2, INT, INT, BOOL) \
+ X("eql", eql, 2, ANY, ANY, BOOL) X("eq", eql, 2, ANY, ANY, BOOL) \
+ X("cons", cons, 2, ANY, LIST, PAIR) X("car", car, 1, LIST, ANY, ANY) \
+ X("cdr", cdr, 1, LIST, ANY, LIST) X("null", null, 1, ANY, ANY, BOOL) \
+ X("consp", consp, 1, ANY, ANY, BOOL) X("symbolp", symbolp, 1, ANY, ANY, BOOL) \
+ X("integerp", integerp, 1, ANY, ANY, BOOL) X("end-of-input-p", end, 1, ANY, ANY, BOOL) \
+ X("stringp", stringp, 1, ANY, ANY, BOOL) X("string=", string_eq, 2, STR, STR, BOOL) \
+ X("read", read, 0, ANY, ANY, ANY) X("prin1", print, 1, ANY, ANY, ANY) \
+ X("terpri", newline, 0, ANY, ANY, NIL) X("emit", emit, 1, SYM, ANY, NIL) \
+ X("emit-c-string", cstr, 1, ANY, ANY, NIL) X("emit-c-integer", cint, 1, INT, ANY, NIL) \
+ X("error", error, 1, SYM, ANY, ANY) X("clone", clone, 1, ANY, ANY, ANY) \
+ X("source-context", source_context, 1, ANY, ANY, NIL) \
+ X("abi-audit-p", abi_audit_p, 0, ANY, ANY, ANY) \
+ X("abi-mismatch", abi_mismatch, 2, ANY, ANY, NIL) \
+ X("abi-audit-finish", abi_audit_finish, 0, ANY, ANY, NIL) \
+ X("syntax-origin", syntax_origin, 2, ANY, ANY, ANY) \
+ X("sexp-list-view", sexp_list_view, 1, ANY, ANY, LIST) X("to-sexp", to_sexp, 1, ANY, ANY, ANY) \
+ X("append", append, 2, LIST, LIST, LIST) X("gensym", gensym, 0, ANY, ANY, SYM) \
+ X("macroexpand", macroexpand, 1, ANY, ANY, ANY) \
+ X("macro-error", macro_error, 2, ANY, SYM, ANY) \
+ X("expand-program", expand_program, 1, LIST, ANY, LIST) \
+ X("install-macros", install_macros, 1, LIST, ANY, NIL)
+
+static inline Value lookup_builtin(const char *name) {
+#define MATCH(text, id, count, a, b, result) \
+    if (strcmp(name, text) == 0) { \
+        static struct Function f = {.arity = count, .primitive = prim_##id}; \
+        return (Value){.tag = FN, .as.function = &f}; \
+    }
+    NORN_PRIMITIVES(MATCH)
+#undef MATCH
+    return (Value){.tag = UNSET};
+}
+
+static inline Value builtin(const char *name) {
+    Value value = lookup_builtin(name);
+    if (value.tag == UNSET) fail("unknown primitive");
+    return value;
+}
+#endif

@@ -1,0 +1,15 @@
+(defparameter *source* '(1 2))
+(defparameter *same-data* *source*)
+
+(defun twice (value)
+  (list value value))
+
+(let* ((xs *source*)
+       (ys xs)
+       (read-xs (lambda () xs)))
+  (prin1 (list (eq xs ys) (eq xs *same-data*) (twice ys)
+               (if t xs nil) (car xs) (funcall read-xs)))
+  (terpri)
+  (setq xs (list 3))
+  (prin1 (list xs ys *source*))
+  (terpri))

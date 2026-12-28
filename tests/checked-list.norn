@@ -1,0 +1,15 @@
+(declaim
+  (ftype (function (sexp) (list-of fixnum)) integers)
+  (ftype (function (sexp) (list-of (list-of fixnum))) nested-integers)
+  (ftype (function (sexp) sexp) view-first))
+
+(defun integers (data) (checked-list (list-of fixnum) data))
+(defun nested-integers (data) (checked-list (list-of (list-of fixnum)) data))
+(defun view-first (data)
+  (if (consp data) (car data) (to-sexp nil)))
+
+(let* ((data (read)))
+  (prin1 (list (to-sexp (integers data)) (view-first data) (to-sexp (integers (read)))))
+  (terpri)
+  (prin1 (nested-integers (read)))
+  (terpri))

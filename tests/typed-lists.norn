@@ -1,0 +1,23 @@
+(declaim
+  (ftype (function (integer (list-of integer)) (list-of integer)) series)
+  (ftype (function ((list-of integer) integer) integer) sum-words)
+  (ftype (function (string) (list-of string)) just-one-string)
+  (ftype (function ((list-of integer)) (list-of (list-of integer))) nest))
+
+(defun series (n acc)
+  (if (= n 0) acc (series (- n 1) (cons n acc))))
+
+(defun sum-words (xs sum)
+  (if (null xs) sum (sum-words (cdr xs) (+ sum (car xs)))))
+
+(defun just-one-string (text)
+  (cons text (the (list-of string) nil)))
+
+(defun nest (xs)
+  (cons xs (the (list-of (list-of integer)) nil)))
+
+(let* ((words (series 10 nil)))
+  (prin1 (list (sum-words words 0)
+               (to-sexp (just-one-string "hello"))
+               (to-sexp (nest (series 3 nil))))))
+(terpri)

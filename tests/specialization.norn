@@ -1,0 +1,35 @@
+(declaim
+  (ftype (forall (a b) (function ((function (a) b) (list-of a)) (list-of b)))
+         map-words)
+  (ftype (function (fixnum) fixnum) increment-word)
+  (ftype (function (string) string) same-string)
+  (ftype (function ((list-of fixnum)) (list-of fixnum)) same-list)
+  (ftype (function () (list-of fixnum)) integers)
+  (ftype (function () (list-of string)) strings)
+  (ftype (function () (list-of (list-of fixnum))) nested))
+
+(defun map-words (f items)
+  (if (null items)
+      nil
+      (cons (funcall f (car items)) (map-words f (cdr items)))))
+
+(defun increment-word (x) (+ x 1))
+(defun same-string (x) x)
+(defun same-list (x) x)
+
+(defun integers ()
+  (funcall (specialize map-words (integer integer)) #'increment-word
+           (the (list-of fixnum) nil))
+  (funcall (specialize map-words (fixnum fixnum)) #'increment-word
+           (cons 10 (cons 20 (the (list-of integer) nil)))))
+
+(defun strings ()
+  (funcall (specialize map-words (string string)) #'same-string
+           (cons "norn" (the (list-of string) nil))))
+
+(defun nested ()
+  (funcall (specialize map-words ((list-of fixnum) (list-of fixnum))) #'same-list
+           (cons (integers) (the (list-of (list-of integer)) nil))))
+
+(prin1 (list (to-sexp (integers)) (to-sexp (strings)) (to-sexp (nested))))
+(terpri)

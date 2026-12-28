@@ -1,0 +1,12 @@
+; Mutual recursion, separate value and function namespaces, and closures.
+(defun evenp (n) (if (= n 0) t (oddp (- n 1))))
+(defun oddp (n) (if (= n 0) nil (evenp (- n 1))))
+(defun make-adder (x) (lambda (y) (+ x y)))
+(defun exercise (f x) (funcall f x))
+(defparameter exercise 10)
+(prin1 (let* ((x 40) (add (make-adder x)) (x 2))
+         (list (exercise add x)
+               (evenp exercise)
+               (if nil 'unreachable '(norn (works) -7))
+               ((lambda () (truncate (* 6 7) 2))))))
+(terpri)

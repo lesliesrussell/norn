@@ -1,0 +1,34 @@
+(DEFVAR *value*)
+(defvar *value* 10)
+(defvar *value* (error '|defvar evaluated a second initializer|))
+(defparameter *other* 'before)
+(defparameter *other* 'after)
+
+(defun make-counter (x)
+  (lambda ()
+    (setq x (+ x 1))
+    x))
+
+(let* ((counter (make-counter 3))
+       (ignored)
+       default
+       (f #'list))
+  (prin1 (funcall f
+                  *value*
+                  *other*
+                  (cond (nil (error 'unreachable))
+                        ((funcall counter))
+                        (t (error 'unreachable)))
+                  (funcall counter)
+                  (cond (0 6 7))
+                  (if 0 t nil)
+                  (if nil 'unreachable)
+                  (progn (setf *value* 'changed) *value*)
+                  (setq ignored 1 default (+ ignored 2))
+                  ignored
+                  (setq)
+                  (setf)
+                  (eql (car nil) (cdr nil))
+                  (symbolp nil)
+                  '(MixedCase |MixedCase| |two words| |123|))))
+(terpri)

@@ -1,0 +1,44 @@
+(declaim
+  (ftype (function (integer integer) integer) count-tail)
+  (ftype (function (integer) boolean) alternating-even alternating-odd)
+  (ftype (function () integer) widen-tail)
+  (ftype (function (integer integer) integer) end-tail))
+
+(defun count-tail (remaining total)
+  (if (= remaining 0)
+      total
+      (let* ((next (+ total 1)))
+        (count-tail (- remaining 1) next))))
+
+(defun alternating-even (n)
+  (if (= n 0) t (alternating-odd (- n 1))))
+
+(defun alternating-odd (n)
+  (if (= n 0) nil (alternating-even (- n 1))))
+
+(defun widen-tail () (end-tail 30 12))
+(defun end-tail (a b) (+ a b))
+
+(defun boxed-tail (again remaining total)
+  (cond ((= remaining 0) (list total))
+        (t (let* ((next (+ total 1)))
+             (funcall again again (- remaining 1) next)))))
+
+(defun boxed-widen (target)
+  (funcall target 30 12))
+
+(defun boxed-add (a b) (+ a b))
+
+(defun loop-tests ()
+  (let* ((total 0))
+    (loop while (< total 3) do (setq total (+ total 1)))
+    (dotimes (i 10 (list i total))
+      (setq total (+ total i)))))
+
+(prin1 (list (count-tail 100000000 0)
+             (alternating-even 100000000)
+             (widen-tail)
+             (boxed-tail #'boxed-tail 50000 0)
+             (boxed-widen #'boxed-add)
+             (loop-tests)))
+(terpri)
