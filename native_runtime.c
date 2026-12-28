@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define NORN_NATIVE_RUNTIME
 #include "norn_runtime.h"
 
 extern void norn_entry(Env *);
@@ -34,6 +35,7 @@ static size_t live_integer_boxes;
 
 static void release_managed_storage(void);
 static void release_boxed_closures(void);
+static void check_word_cells(void);
 
 static void register_managed_cleanup(void) {
     static int registered;
@@ -105,6 +107,95 @@ void nr_integer_box_release(Value *word) {
 size_t nr_live_integer_boxes(void) { return live_integer_boxes; }
 #endif
 
+static StringBox *string_boxes;
+#ifdef NORN_RC_DEBUG
+static size_t live_string_boxes;
+size_t nr_live_string_boxes(void) { return live_string_boxes; }
+#endif
+
+static StringBox *checked_string_box(const char *word) {
+    StringBox *box = string_box_word(word);
+#ifdef NORN_RC_DEBUG
+    if (box) {
+        for (StringBox *live = string_boxes; live; live = live->next)
+            if (live == box) return live;
+        fail("use of a released string");
+    }
+#endif
+    return box;
+}
+
+void nr_retain_string(const char *word) {
+    StringBox *box = checked_string_box(word);
+    if (!box) return;
+    if (box->references == SIZE_MAX) fail("string reference count overflow");
+    ++box->references;
+}
+
+void nr_release_string(const char *word) {
+    StringBox *box = checked_string_box(word);
+    if (!box || --box->references) return;
+    *box->previous = box->next;
+    if (box->next) box->next->previous = box->previous;
+#ifdef NORN_RC_DEBUG
+    --live_string_boxes;
+#endif
+    free(box);
+}
+
+static void retain_legacy_string(Value value) {
+    if (value.tag != STR) return;
+    const char *word = value.as.string;
+    StringBox *box = checked_string_box(word);
+    if (box && !box->legacy_root) {
+        nr_retain_string(word);
+        box->legacy_root = 1;
+    }
+}
+
+static const char *read_counted_string(const char *text, unsigned depth) {
+    size_t length = strlen(text) + 1;
+    if (length > SIZE_MAX - sizeof(StringBox)) fail("string too long");
+    register_managed_cleanup();
+    StringBox *box = malloc(sizeof(*box) + length);
+    if (!box) fail("out of memory");
+    *box = (StringBox){.next = string_boxes, .previous = &string_boxes,
+                       .references = 1, .legacy_root = depth != 0};
+    if (string_boxes) string_boxes->previous = &box->next;
+    string_boxes = box;
+    memcpy(box->text, text, length);
+#ifdef NORN_RC_DEBUG
+    ++live_string_boxes;
+#endif
+    return (const char *)((uintptr_t)box | STRING_BOX_TAG);
+}
+
+static void release_string_storage(void) {
+    for (StringBox *box = string_boxes; box;) {
+        StringBox *next = box->next;
+        if (box->legacy_root) nr_release_string((const char *)((uintptr_t)box | STRING_BOX_TAG));
+        box = next;
+    }
+#ifdef NORN_RC_DEBUG
+    if (live_string_boxes) {
+        fprintf(stderr, "norn: %zu live strings at exit\n", live_string_boxes);
+        abort();
+    }
+#endif
+}
+
+void nr_sexp_retain(Value *word) {
+    const char *text = (const char *)word;
+    if (string_box_word(text)) nr_retain_string(text);
+    else nr_integer_box_retain(word);
+}
+
+void nr_sexp_release(Value *word) {
+    const char *text = (const char *)word;
+    if (string_box_word(text)) nr_release_string(text);
+    else nr_integer_box_release(word);
+}
+
 static Value sexp_value(Value *word) {
     uintptr_t bits = (uintptr_t)word;
     if (bits & INLINE_INTEGER_TAG) {
@@ -113,12 +204,17 @@ static Value sexp_value(Value *word) {
             return integer(-(int64_t)((UINT64_C(1) << 63) - payload));
         return integer((int64_t)payload);
     }
+    if (checked_string_box((const char *)word)) return string((const char *)word);
     IntegerBox *box = integer_box(word);
     return box ? integer(box->value) : *word;
 }
 
 static Value *box(Value value) {
     if (value.tag == INT) return box_integer(value.as.integer);
+    if (value.tag == STR && string_box_word(value.as.string)) {
+        nr_retain_string(value.as.string);
+        return (Value *)value.as.string;
+    }
     /* Reader values keep their own diagnostic location. */
     if (!value.source_line) {
         if (value.tag == NIL) return &static_nil;
@@ -133,10 +229,14 @@ static Value *box(Value value) {
 Value *nr_nil(void) { return box(nil()); }
 Value *nr_integer(int64_t n) { return box(integer(n)); }
 Value *nr_symbol(const char *s) { return box(symbol(s)); }
-Value *nr_string(const char *s) { return box(string(s)); }
+Value *nr_string(const char *s) {
+    if (checked_string_box(s)) return (Value *)s;
+    return box(string(s));
+}
 const char *nr_unbox_string(Value *value) {
     Value decoded = sexp_value(value);
     if (decoded.tag != STR) fail("expected a string");
+    nr_retain_string(decoded.as.string);
     return decoded.as.string;
 }
 const char *nr_unbox_symbol(Value *value) {
@@ -146,7 +246,11 @@ const char *nr_unbox_symbol(Value *value) {
     return decoded.as.symbol;
 }
 int64_t nr_divide_integer(int64_t x, int64_t y) { return checked_divide(x, y); }
-int nr_string_equal(const char *left, const char *right) { return strcmp(left, right) == 0; }
+int nr_string_equal(const char *left, const char *right) {
+    (void)checked_string_box(left);
+    (void)checked_string_box(right);
+    return strcmp(string_text(left), string_text(right)) == 0;
+}
 Value *nr_box_symbol(const char *value) { return value ? nr_symbol(value) : nr_nil(); }
 /* The low bit distinguishes an existing typed-list view from a mixed
    pair. A checked sexp can lend either spine without copying elements. */
@@ -190,7 +294,7 @@ int nr_equal_sexp(Value *left, Value *right) {
 Value *nr_list_car(struct Pair *list) {
     static Value empty = {.tag = NIL};
     if (!list) return &empty;
-    if (!((uintptr_t)list & 1)) return list->first.tag == INT ? box(list->first) : &list->first;
+    if (!((uintptr_t)list & 1)) return (list->first.tag == INT || list->first.tag == STR) ? box(list->first) : &list->first;
     Value value = list_as_sexp(list);
     return box(prim_car(&value));
 }
@@ -201,7 +305,9 @@ struct Pair *nr_list_cdr(struct Pair *list) {
     return list_view(prim_cdr(&value));
 }
 struct Pair *nr_list_cons(Value *head, struct Pair *tail) {
-    return cons(sexp_value(head), list_as_sexp(tail)).as.pair;
+    Value value = sexp_value(head);
+    retain_legacy_string(value);
+    return cons(value, list_as_sexp(tail)).as.pair;
 }
 _Noreturn void nr_scalar_error(const char *message) { fail(message ? message : "nil"); }
 static void release_typed_list_roots(void);
@@ -229,7 +335,10 @@ struct WordPair *nr_word_cons(uint64_t head, struct WordPair *tail, uint64_t ele
     return pair;
 }
 struct WordPair *nr_checked_list(Value *value, uint64_t element_type) {
-    return copy_checked_list(sexp_value(value), element_type, nr_word_cons, NULL);
+    Value list = sexp_value(value);
+    /* Validation may report an error and exit. Complete it before creating nodes. */
+    (void)copy_checked_list(list, element_type, NULL, NULL, NULL);
+    return copy_checked_list(list, element_type, nr_word_cons, nr_retain_string, NULL);
 }
 void nr_word_list_retain(struct WordPair *list) {
     if (!list) return;
@@ -250,6 +359,8 @@ void nr_word_list_release(struct WordPair *list) {
         queue_dead_list(&pending, dead->tail);
         if (dead->element_type % WORD_TYPE_BASE == WORD_LIST)
             queue_dead_list(&pending, (struct WordPair *)(uintptr_t)dead->head);
+        else if (dead->element_type % WORD_TYPE_BASE == WORD_STRING)
+            nr_release_string((const char *)(uintptr_t)dead->head);
 #ifdef NORN_RC_DEBUG
         --live_typed_pairs;
 #else
@@ -309,9 +420,10 @@ static GlobalRoot *global_roots;
 
 static void release_global_reference(uint64_t value, int kind) {
     switch (kind) {
-    case 0: nr_integer_box_release((Value *)(uintptr_t)value); break;
+    case 0: nr_sexp_release((Value *)(uintptr_t)value); break;
     case 1: nr_word_list_release((struct WordPair *)(uintptr_t)value); break;
     case 2: nr_closure_release((struct Function *)(uintptr_t)value); break;
+    case 3: nr_release_string((const char *)(uintptr_t)value); break;
     }
 }
 
@@ -340,6 +452,8 @@ static void release_managed_storage(void) {
     release_boxed_closures();
     release_typed_list_roots();
     release_integer_storage();
+    release_string_storage();
+    check_word_cells();
 }
 
 struct WordPair *nr_unbox_word_list(Value *value, uint64_t element_type) {
@@ -352,7 +466,10 @@ struct WordPair *nr_unbox_word_list(Value *value, uint64_t element_type) {
 struct Pair *nr_list_cons_integer(int64_t head, struct Pair *tail) {
     return cons(integer(head), list_as_sexp(tail)).as.pair;
 }
-Value *nr_read_sexp(void) { return box(prim_read(NULL)); }
+Value *nr_read_sexp(void) {
+    Value value = read_input(read_counted_string);
+    return value.tag == STR ? (Value *)value.as.string : box(value);
+}
 struct Pair *nr_expand_program_word(struct Pair *forms) {
     return list_view(expand_program(list_as_sexp(forms)));
 }
@@ -366,7 +483,11 @@ void nr_emit_symbol(const char *text) {
     if (!text) fail("emit expects a symbol");
     fputs(text, stdout);
 }
-Value *nr_cons(Value *head, Value *tail) { return box(cons(sexp_value(head), sexp_value(tail))); }
+Value *nr_cons(Value *head, Value *tail) {
+    Value value = sexp_value(head);
+    retain_legacy_string(value);
+    return box(cons(value, sexp_value(tail)));
+}
 int nr_truth(Value *value) { return truth(sexp_value(value)); }
 int64_t nr_unbox_integer(Value *value) { return number(sexp_value(value)); }
 int64_t nr_unbox_boolean(Value *value) {
@@ -380,13 +501,49 @@ _Noreturn void nr_overflow(void) { fail("integer overflow"); }
 _Noreturn void nr_uninitialized(void) { fail("global used before initialization"); }
 
 
-uint64_t *nr_word_cell(uint64_t value) {
-    uint64_t *cell = allocate(sizeof(*cell));
-    *cell = value;
+typedef struct WordCell {
+    uint64_t value;
+    size_t references;
+    int kind;
+} WordCell;
+#ifdef NORN_RC_DEBUG
+static size_t live_word_cells;
+#endif
+
+WordCell *nr_word_cell(uint64_t value, int kind) {
+    register_managed_cleanup();
+    WordCell *cell = malloc(sizeof(*cell));
+    if (!cell) fail("out of memory");
+    *cell = (WordCell){.value = value, .references = 1, .kind = kind};
+#ifdef NORN_RC_DEBUG
+    ++live_word_cells;
+#endif
     return cell;
 }
+void nr_word_cell_retain(WordCell *cell) {
+    if (cell->references == SIZE_MAX) fail("cell reference count overflow");
+    ++cell->references;
+}
+void nr_word_cell_release(WordCell *cell) {
+    if (--cell->references) return;
+    release_global_reference(cell->value, cell->kind);
+#ifdef NORN_RC_DEBUG
+    --live_word_cells;
+#endif
+    free(cell);
+}
+static void check_word_cells(void) {
+#ifdef NORN_RC_DEBUG
+    if (live_word_cells) {
+        fprintf(stderr, "norn: %zu live mutable cells at exit\n", live_word_cells);
+        abort();
+    }
+#endif
+}
 
-enum CaptureKind { CAPTURE_UNCOUNTED, CAPTURE_SEXP, CAPTURE_LIST, CAPTURE_FUNCTION };
+enum CaptureKind {
+    CAPTURE_UNCOUNTED, CAPTURE_SEXP, CAPTURE_LIST, CAPTURE_FUNCTION, CAPTURE_STRING, CAPTURE_CELL
+};
 
 #ifdef NORN_RC_DEBUG
 static size_t live_closures;
@@ -437,9 +594,11 @@ void nr_closure_release(struct Function *function) {
         for (size_t i = 0; i < dead->capture_count; ++i) {
             uint64_t word = dead->captures[i * 2];
             switch (dead->captures[i * 2 + 1]) {
-            case CAPTURE_SEXP: nr_integer_box_release((Value *)(uintptr_t)word); break;
+            case CAPTURE_SEXP: nr_sexp_release((Value *)(uintptr_t)word); break;
             case CAPTURE_LIST: nr_word_list_release((struct WordPair *)(uintptr_t)word); break;
             case CAPTURE_FUNCTION: queue_dead_closure(&pending, (struct Function *)(uintptr_t)word); break;
+            case CAPTURE_STRING: nr_release_string((const char *)(uintptr_t)word); break;
+            case CAPTURE_CELL: nr_word_cell_release((WordCell *)(uintptr_t)word); break;
             }
         }
 #ifdef NORN_RC_DEBUG
@@ -525,11 +684,14 @@ struct Function *nr_check_function(Value *value, const char *type) {
 
 /* LLVM calls each known C primitive through a fixed C prototype. */
 #define PRIMITIVE_ABI_0(id) \
-    Value *nr_primitive_##id(void) { return box(prim_##id(NULL)); }
+    Value *nr_primitive_##id(void) { return prim_##id == prim_read ? nr_read_sexp() : box(prim_##id(NULL)); }
 #define PRIMITIVE_ABI_1(id) \
     Value *nr_primitive_##id(Value *a) { return box(prim_##id((Value[]){sexp_value(a)})); }
 #define PRIMITIVE_ABI_2(id) \
-    Value *nr_primitive_##id(Value *a, Value *b) { return box(prim_##id((Value[]){sexp_value(a), sexp_value(b)})); }
+    Value *nr_primitive_##id(Value *a, Value *b) { \
+        if (prim_##id == prim_cons) return nr_cons(a, b); \
+        return box(prim_##id((Value[]){sexp_value(a), sexp_value(b)})); \
+    }
 #define PRIMITIVE_ABI(text, id, count, a, b, result) PRIMITIVE_ABI_##count(id)
 NORN_PRIMITIVES_PRIMARY(PRIMITIVE_ABI)
 #undef PRIMITIVE_ABI

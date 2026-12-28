@@ -665,3 +665,9 @@ done
 "$tmp/closure-rc" > "$tmp/actual"
 printf '%s\n' 9223372036854775807 > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
+
+./nornc tests/string-rc.norn -o "$tmp/string-rc.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/string-rc.o" "$tmp/debug-runtime.o" -o "$tmp/string-rc"
+printf '%s\n' '"dynamic"' '("shared" "shared")' '"before"' | "$tmp/string-rc" > "$tmp/actual"
+printf '%s\n' t t t > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"

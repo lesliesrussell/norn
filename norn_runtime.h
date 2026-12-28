@@ -105,6 +105,27 @@ struct Env { int id; Value value; Env *outer; };
 static inline Value nil(void) { return (Value){.tag = NIL}; }
 static inline Value integer(int64_t n) { return (Value){.tag = INT, .as.integer = n}; }
 static inline Value symbol(const char *s) { return (Value){.tag = SYM, .as.symbol = s}; }
+#ifdef NORN_NATIVE_RUNTIME
+enum { STRING_BOX_TAG = 4 };
+typedef struct StringBox StringBox;
+struct StringBox {
+    StringBox *next, **previous;
+    size_t references;
+    int legacy_root;
+    char text[];
+};
+static inline StringBox *string_box_word(const char *word) {
+    uintptr_t bits = (uintptr_t)word;
+    return (bits & 7) == STRING_BOX_TAG ? (StringBox *)(bits & ~(uintptr_t)7) : NULL;
+}
+#endif
+static inline const char *string_text(const char *word) {
+#ifdef NORN_NATIVE_RUNTIME
+    StringBox *box = string_box_word(word);
+    if (box) return box->text;
+#endif
+    return word;
+}
 static inline Value string(const char *s) { return (Value){.tag = STR, .as.string = s}; }
 static inline Value cons(Value first, Value rest) {
     if (rest.tag != NIL && rest.tag != PAIR && rest.tag != TYPED_LIST) fail("cons expects a list tail");
@@ -171,7 +192,12 @@ static inline Value apply(Value v, size_t argc, const Value *argv) {
     return f->body(f->env, argv);
 }
 
-typedef struct { FILE *file; int ch; size_t line; } Reader;
+typedef struct {
+    FILE *file;
+    int ch;
+    size_t line;
+    const char *(*wrap_string)(const char *, unsigned);
+} Reader;
 static inline void advance(Reader *r) {
     if (r->ch == '\n') ++r->line;
     r->ch = fgetc(r->file);
@@ -248,23 +274,40 @@ static inline Value read_form(Reader *r, unsigned depth) {
     if (r->ch == '"') {
         advance(r);
         size_t size = 0, capacity = 32;
-        char *text = allocate(capacity);
+        char *text = r->wrap_string ? malloc(capacity) : allocate(capacity);
+        if (!text) fail("out of memory");
         while (r->ch != '"') {
             if (r->ch == '\\') advance(r);
-            if (r->ch == EOF || r->ch == 0) read_error(r, "unterminated string");
+            if (r->ch == EOF || r->ch == 0) {
+                if (r->wrap_string) free(text);
+                read_error(r, "unterminated string");
+            }
             if (size == capacity - 1) {
-                if (capacity > SIZE_MAX / 2) fail("string too long");
+                if (capacity > SIZE_MAX / 2) {
+                    if (r->wrap_string) free(text);
+                    fail("string too long");
+                }
                 capacity *= 2;
-                char *next = allocate(capacity);
-                memcpy(next, text, size);
-                text = next;
+                if (r->wrap_string) {
+                    char *next = realloc(text, capacity);
+                    if (!next) {
+                        free(text);
+                        fail("out of memory");
+                    }
+                    text = next;
+                } else {
+                    char *next = allocate(capacity);
+                    memcpy(next, text, size);
+                    text = next;
+                }
             }
             text[size++] = (char)r->ch;
             advance(r);
         }
         advance(r);
         text[size] = 0;
-        Value value = string(text);
+        Value value = string(r->wrap_string ? r->wrap_string(text, depth) : text);
+        if (r->wrap_string) free(text);
         value.source_line = start_line;
         return value;
     }
@@ -340,7 +383,7 @@ static inline void print_value(Value v) {
     case SYM: print_symbol(v.as.symbol); break;
     case STR:
         putchar('"');
-        for (const unsigned char *p = (const unsigned char *)v.as.string; *p; ++p) {
+        for (const unsigned char *p = (const unsigned char *)string_text(v.as.string); *p; ++p) {
             if (*p == '"' || *p == '\\') putchar('\\');
             putchar(*p);
         }
@@ -440,7 +483,7 @@ static inline int equal_values(Value left, Value right) {
     for (;;) {
         if (truth(prim_eql((Value[]){left, right}))) return 1;
         if (left.tag == STR && right.tag == STR)
-            return strcmp(left.as.string, right.as.string) == 0;
+            return strcmp(string_text(left.as.string), string_text(right.as.string)) == 0;
         if ((left.tag != PAIR && left.tag != TYPED_LIST) ||
             (right.tag != PAIR && right.tag != TYPED_LIST)) return 0;
         if (!equal_values(prim_car(&left), prim_car(&right))) return 0;
@@ -473,7 +516,8 @@ static inline _Noreturn void checked_list_error(const ListPosition *position, co
 typedef struct WordPair *(*WordPairConstructor)(uint64_t, struct WordPair *, uint64_t);
 static inline struct WordPair *copy_checked_list(Value list, uint64_t type,
                                                 WordPairConstructor make_pair,
-                                                  const ListPosition *position) {
+                                                void (*retain_string)(const char *),
+                                                const ListPosition *position) {
     struct WordPair *result = NULL;
     struct WordPair **tail = &result;
     size_t index = 1;
@@ -501,16 +545,19 @@ static inline struct WordPair *copy_checked_list(Value list, uint64_t type,
             break;
         case WORD_STRING:
             if (value.tag != STR) checked_list_error(&element, "a string");
+            if (make_pair) retain_string(value.as.string);
             word = (uintptr_t)value.as.string;
             break;
         case WORD_LIST:
-            word = (uintptr_t)copy_checked_list(value, type / WORD_TYPE_BASE, make_pair, &element);
+            word = (uintptr_t)copy_checked_list(value, type / WORD_TYPE_BASE, make_pair, retain_string, &element);
             break;
         default: fail("invalid checked-list element type");
         }
-        struct WordPair *node = make_pair(word, NULL, type);
-        *tail = node;
-        tail = &node->tail;
+        if (make_pair) {
+            struct WordPair *node = make_pair(word, NULL, type);
+            *tail = node;
+            tail = &node->tail;
+        }
         list = prim_cdr(&list);
     }
     return result;
@@ -540,15 +587,19 @@ static inline Value prim_symbolp(const Value *a) { return boolean(a[0].tag == SY
 static inline Value prim_stringp(const Value *a) { return boolean(a[0].tag == STR); }
 static inline Value prim_string_eq(const Value *a) {
     if (a[0].tag != STR || a[1].tag != STR) fail("string= expects strings");
-    return boolean(strcmp(a[0].as.string, a[1].as.string) == 0);
+    return boolean(strcmp(string_text(a[0].as.string), string_text(a[1].as.string)) == 0);
 }
 static inline Value prim_integerp(const Value *a) { return boolean(a[0].tag == INT); }
 static inline Value prim_end(const Value *a) { return boolean(a[0].tag == END); }
+static inline Value read_input(const char *(*wrap_string)(const char *, unsigned)) {
+    static Reader r = {.ch = ' ', .line = 1};
+    if (!r.file) r.file = stdin;
+    r.wrap_string = wrap_string;
+    return read_form(&r, 0);
+}
 static inline Value prim_read(const Value *a) {
     (void)a;
-    static Reader r = {NULL, ' ', 1};
-    if (!r.file) r.file = stdin;
-    return read_form(&r, 0);
+    return read_input(NULL);
 }
 static inline Value prim_print(const Value *a) { print_value(a[0]); return a[0]; }
 static inline Value prim_newline(const Value *a) { (void)a; putchar('\n'); return nil(); }
@@ -558,7 +609,7 @@ static inline Value prim_emit(const Value *a) {
     return nil();
 }
 static inline Value prim_cstr(const Value *a) {
-    if (a[0].tag == STR) c_string(a[0].as.string);
+    if (a[0].tag == STR) c_string(string_text(a[0].as.string));
     else if (a[0].tag == SYM) c_string(a[0].as.symbol);
     else fail("emit-c-string expects a symbol or string");
     return nil();
@@ -588,7 +639,7 @@ static inline Value prim_source_context(const Value *a) {
 
 static inline Value prim_emit_llvm_string(const Value *args) {
     Value value = args[0];
-    const char *data = value.tag == STR ? value.as.string :
+    const char *data = value.tag == STR ? string_text(value.as.string) :
                        value.tag == SYM ? value.as.symbol : NULL;
     if (!data) fail("expected a string or symbol in LLVM constant");
     printf("[%zu x i8] c\"", strlen(data) + 1);

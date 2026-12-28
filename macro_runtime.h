@@ -169,7 +169,7 @@ static inline MacroContext *macro_context(int compiling) {
     *context = (MacroContext){.compiling = compiling};
     FILE *file = fmemopen(norn_core_macros, sizeof(norn_core_macros) - 1, "r");
     if (!file) fail("cannot read built-in macro source");
-    Reader reader = {file, ' ', 1};
+    Reader reader = {.file = file, .ch = ' ', .line = 1};
     for (;;) {
         Value form = read_form(&reader, 0);
         if (form.tag == END) break;

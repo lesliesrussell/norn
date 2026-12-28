@@ -451,7 +451,7 @@ int main(int argc, char **argv) {
     FILE *input = argc == 2 && strcmp(argv[1], "-") != 0 ? fopen(argv[1], "rb") : stdin;
     if (!input) { perror(argv[1]); return 1; }
     if (input != stdin) source_filename = argv[1];
-    Reader reader = {input, ' ', 1};
+    Reader reader = {.file = input, .ch = ' ', .line = 1};
     assigned = nil();
     Value source = nil();
     Value *remaining = &source;

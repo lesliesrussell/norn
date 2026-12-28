@@ -1,0 +1,38 @@
+(declaim
+  (ftype (function (string) (function (string) boolean)) make-comparator)
+  (ftype (function (sexp) boolean) check-string check-mutation)
+  (ftype (function (string) boolean) mutate-string)
+  (ftype (function (sexp) boolean) check-list-strings))
+
+(defun make-comparator (left)
+  (lambda (right)
+    (declare (type string right))
+    (string= left right)))
+
+(defun check-string (value)
+  (if (stringp value)
+      (let* ((compare (make-comparator value)))
+        (funcall compare "dynamic"))
+      nil))
+
+(defun check-list-strings (input)
+  (let* ((strings (checked-list (list-of string) input)))
+    (string= (car strings) (car (cdr strings)))))
+
+(defun mutate-string (initial)
+  (let* ((state initial)
+         (check-state (lambda (expected)
+                        (declare (type string expected))
+                        (string= state expected))))
+    (setq state "changed")
+    (funcall check-state "changed")))
+
+(defun check-mutation (value)
+  (if (stringp value) (mutate-string value) nil))
+
+(prin1 (check-string (read)))
+(terpri)
+(prin1 (check-list-strings (read)))
+(terpri)
+(prin1 (check-mutation (read)))
+(terpri)
