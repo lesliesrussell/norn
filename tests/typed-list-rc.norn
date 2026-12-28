@@ -14,6 +14,6 @@
   (if (integerp mode)
       (if (= mode 1)
           (prin1 (car (build 10000000 nil)))
-          (prin1 (count-allocations 100000000 nil)))
+          (prin1 (count-allocations (if (= mode 3) 10000000 100000000) nil)))
       (error '|expected a stress test mode|)))
 (terpri)

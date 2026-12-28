@@ -689,3 +689,6 @@ fi
 "$tmp/macro-rc" > "$tmp/actual"
 printf '%s\n' '(9223372036854775807 "macro")' '(quote (-9223372036854775808 "macro"))' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
+
+"$NORN_CC" -arch "$NORN_ARCH" -O2 -std=c17 -I. -Ibuild tests/list-reuse.c -o "$tmp/list-reuse"
+"$tmp/list-reuse"

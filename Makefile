@@ -44,15 +44,18 @@ build/norn-runtime.o build/norn-driver.o: native_runtime.c $(norn_headers) | bui
 
 build/norn-driver.o: driver_flags = -DNORN_COMPILER_DRIVER
 
-.PHONY: all check check-word-abi bench clean
+.PHONY: all check check-word-abi check-debug bench clean
 all: nornc build/norn-runtime.o
 
 check: all check-word-abi
 	CC="$(CC)" NORN_ARCH="$(NORN_ARCH)" sh tests/check.sh
-	CC="$(CC)" sh tests/check-llvm.sh
+	CC="$(CC)" CPPFLAGS="$(CPPFLAGS)" sh tests/check-llvm.sh
 
 check-word-abi: all
 	CC="$(CC)" NORN_ARCH="$(NORN_ARCH)" sh tests/check-word-abi.sh
+
+check-debug:
+	CC="$(CC)" sh tests/check-debug.sh
 
 bench: all
 	CC="$(CC)" python3 benchmarks/run.py --stage "$(or $(STAGE),Local run)"

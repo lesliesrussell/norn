@@ -1743,15 +1743,27 @@
                (or (symbolp form) (eql (caddr entry) 'sexp))
                (llvm-owned-root-p (cadr entry) *llvm-owned-roots*))
       (cadr entry))))
-(defun llvm-tail-arguments (args locals globals transferred)
+(defun llvm-tail-arguments (args locals globals transferred mixed)
   (if (null args) (list nil transferred)
       (let* ((form (checked-car args))
              (slot (llvm-transferable-local form locals))
              (available (and slot (null (memberp slot transferred))))
-             (value (if available slot (llvm-argument-value form locals globals)))
+             (value (if available slot
+                        (if mixed (llvm-mixed-argument form locals globals)
+                            (llvm-argument-value form locals globals))))
              (next (llvm-tail-arguments (to-sexp (checked-cdr args)) locals globals
-                                        (if available (cons slot transferred) transferred))))
+                                        (if available (cons slot transferred) transferred) mixed)))
         (list (cons value (sexp-list-view (checked-car next))) (cadr next)))))
+(defun llvm-local-result (name locals globals tail mixed)
+  (let* ((slot (when tail (llvm-transferable-local name locals))))
+    (if slot
+        (progn
+          (llvm-release-roots-except *llvm-owned-roots* (list slot))
+          (llvm-release-environment)
+          (llvm-return-value slot))
+        (llvm-finish-value (if mixed (llvm-mixed-variable name locals globals)
+                                   (llvm-local name locals globals))
+                           tail))))
 (defun llvm-print-arguments (arguments)
   (when arguments
     (out (list '|i64 %v| (checked-car arguments)))
@@ -1926,10 +1938,15 @@
          (type (scalar-kind target locals globals))
          (callee (llvm-c-pointer (llvm-expression target locals globals nil)))
          (packed (if applyp (apply-operands operands (cadr type))
-                     (physical-operands operands (cadr type))))
-         (values (llvm-argument-values packed locals globals)))
-    (llvm-transfer callee values tail)))
-(defun llvm-transfer (callee values tail)
+                     (physical-operands operands (cadr type)))))
+    (llvm-transfer-arguments callee packed locals globals tail nil)))
+(defun llvm-transfer-arguments (callee args locals globals tail mixed)
+  (if tail
+      (let* ((compiled (llvm-tail-arguments args locals globals nil mixed)))
+        (llvm-transfer callee (sexp-list-view (checked-car compiled)) t (cadr compiled)))
+      (llvm-transfer callee (if mixed (llvm-mixed-argument-values args locals globals)
+                                   (llvm-argument-values args locals globals)) nil nil)))
+(defun llvm-transfer (callee values tail transferred)
   (let* ((pair (llvm-value)))
     (ir-line (list '|call { ptr, ptr } @nr_word_target(ptr %v| callee
                     '|, i64 | (to-sexp (list-length values)) '|)|))
@@ -1938,7 +1955,7 @@
       (let* ((env (llvm-value)))
         (ir-line (list '|extractvalue { ptr, ptr } %v| pair '|, 1|))
         (when tail
-          (llvm-release-roots *llvm-owned-roots*)
+          (llvm-release-roots-except *llvm-owned-roots* transferred)
           (llvm-release-environment))
         (let* ((result (llvm-value)))
           (when tail (emit '|musttail |))
@@ -1967,7 +1984,7 @@
 (defun llvm-call (op args locals globals tail)
   (let* ((signature (llvm-entry-type op globals))
          (physical (physical-operands args (cadr signature)))
-         (compiled (if tail (llvm-tail-arguments physical locals globals nil)
+         (compiled (if tail (llvm-tail-arguments physical locals globals nil nil)
                        (list (llvm-argument-values physical locals globals) nil)))
          (values (checked-car compiled))
          (slot (to-sexp (function-id op globals))))
@@ -2127,10 +2144,6 @@
                 (unboxed-integer
                  (ir-line (list '|call ptr @nr_list_cons_integer(i64 %v| item '|, ptr %v| tail '|)|)))
                 (t (ir-line (list '|call ptr @nr_list_cons(ptr %v| item '|, ptr %v| tail '|)|))))
-          (when mixed
-            (unless unboxed-integer
-              (ir-line (list '|  call void @nr_sexp_release(ptr %v| item '|)|)))
-            (ir-line (list '|  call void @nr_mixed_list_release(ptr %v| tail '|)|)))
           (llvm-pointer-word result))
         (let* ((pointer (llvm-c-pointer value))
                (result (llvm-value)))
@@ -2141,13 +2154,11 @@
                  result)
                 (t (ir-line (list '|call ptr @|
                                    (cond ((eql op 'car) 'nr_list_car)
-                                         ((word-list-type-p type) 'nr_word_cdr)
-                                         (t 'nr_list_cdr))
+                                         ((word-list-type-p type) 'nr_take_word_cdr)
+                                         (t 'nr_take_mixed_cdr))
                                    '|(ptr %v| pointer '|)|))
                    (let* ((word (llvm-pointer-word result)))
-                     (when (word-list-type-p type)
-                       (llvm-retain-reference word type))
-                     (llvm-release-reference value type)
+                     (when (eql op 'car) (llvm-release-reference value type))
                      word)))))))
 (defun llvm-zero-extend-int (value)
   (let* ((id (llvm-value)))
@@ -2172,7 +2183,6 @@
   (let* ((pointer (llvm-c-pointer value))
          (result (llvm-value)))
     (ir-line (list '|call ptr @| name '|(ptr %v| pointer '|)|))
-    (when (eql name 'nr_unbox_list) (llvm-release-reference value 'sexp))
     (llvm-pointer-word result)))
 (defun llvm-generic-primitive (op args locals globals)
   (cond
@@ -2251,7 +2261,7 @@
         ((null form) (llvm-finish-value (llvm-constant 0) tail))
         ((eql form t) (llvm-finish-value (llvm-constant 1) tail))
         ((stringp form) (llvm-finish-value (llvm-string-word form) tail))
-        ((symbolp form) (llvm-finish-value (llvm-local form locals globals) tail))
+        ((symbolp form) (llvm-local-result form locals globals tail nil))
         (t
          (let* ((op (checked-car form))
                 (args (to-sexp (checked-cdr form))))
@@ -2295,7 +2305,7 @@
                    tail))
                  ((eql op 'sexp-list-view)
                   (llvm-finish-value
-                   (llvm-unbox-list-call 'nr_unbox_list (llvm-expression (checked-car args) locals globals nil))
+                   (llvm-unbox-list-call 'nr_take_list (llvm-expression (checked-car args) locals globals nil))
                    tail))
                  ((eql op 'checked-list)
                   (let* ((input (llvm-c-pointer (llvm-expression (cadr args) locals globals nil)))
@@ -2514,7 +2524,7 @@
     (ir-line (list '|call ptr @nr_check_function(ptr %v| pointer
                     '|, ptr @norn_signature_| signature '|)|))
     (ir-line (list '|  call void @nr_sexp_release(ptr %v| pointer '|)|))
-    (llvm-transfer callee (llvm-mixed-argument-values arguments locals globals) tail)))
+    (llvm-transfer-arguments callee arguments locals globals tail t)))
 (defun llvm-slot-list-type (entry)
   (cadr (to-sexp (cddr (to-sexp (cddr entry))))))
 (defun llvm-local-list-type (name locals)
@@ -2528,13 +2538,13 @@
     (ir-line (list '|call ptr @nr_check_function(ptr %v| pointer
                     '|, ptr @norn_signature_| signature '|)|))
     (ir-line (list '|  call void @nr_sexp_release(ptr %v| pointer '|)|))
-    (let* ((list-word (llvm-unbox-list-call 'nr_unbox_list
+    (let* ((list-word (llvm-unbox-list-call 'nr_take_list
                                            (llvm-mixed-expression (mixed-list-form args) locals globals nil))))
-      (llvm-box-value (llvm-transfer callee (list list-word) nil) 'list))))
+      (llvm-box-value (llvm-transfer callee (list list-word) nil nil) 'list))))
 (defun llvm-mixed-expression (form locals globals tail)
   (cond
     ((memberp form '(nil t)) (llvm-finish-value (llvm-quote-sexp form) tail))
-    ((symbolp form) (llvm-finish-value (llvm-mixed-variable form locals globals) tail))
+    ((symbolp form) (llvm-local-result form locals globals tail t))
     ((null (consp form)) (llvm-finish-value (llvm-quote-sexp form) tail))
     (t
      (let* ((op (checked-car form))
@@ -2715,6 +2725,7 @@
   (instruction '|declare ptr @nr_box_word_list(ptr, i64)|)
   (instruction '|declare ptr @nr_cons(ptr, ptr)|)
   (instruction '|declare ptr @nr_unbox_list(ptr)|)
+  (instruction '|declare ptr @nr_take_list(ptr)|)
   (instruction '|declare void @nr_mixed_list_retain(ptr)|)
   (instruction '|declare void @nr_mixed_list_release(ptr)|)
   (instruction '|declare ptr @nr_unbox_string(ptr)|)
@@ -2723,11 +2734,11 @@
   (instruction '|declare void @nr_word_list_release(ptr)|)
   (instruction '|declare void @nr_store_reference_global(ptr, ptr, i64, i32)|)
   (instruction '|declare i64 @nr_word_car(ptr)|)
-  (instruction '|declare ptr @nr_word_cdr(ptr)|)
+  (instruction '|declare ptr @nr_take_word_cdr(ptr)|)
   (instruction '|declare ptr @nr_list_cons_integer(i64, ptr)|)
   (instruction '|declare ptr @nr_list_cons(ptr, ptr)|)
   (instruction '|declare ptr @nr_list_car(ptr)|)
-  (instruction '|declare ptr @nr_list_cdr(ptr)|)
+  (instruction '|declare ptr @nr_take_mixed_cdr(ptr)|)
   (instruction '|declare void @nr_print_sexp(ptr)|)
   (instruction '|declare ptr @nr_print_mixed_list(ptr)|)
   (instruction '|declare i64 @nr_print_word(i64, i64)|)

@@ -1,4 +1,4 @@
-# Reference counting preparation
+# Reference-counting audit
 
 ## Captured mutable bindings in the compiler
 
@@ -56,3 +56,72 @@ commands, peak RSS, and binary sizes.
 | List build (10,000) | 19.656 | 2.096 | 44.421 |
 | List sum (10,000) | 13.613 | 9.948 | 11.468 |
 | List cleanup | 0.171 | 0.095 | 61.502 |
+
+## Verification
+
+`make check` passes the word ABI audit, the closure and macro tests,
+both target rebuilds, and the tail-call suite. `make check-debug` rebuilds
+from the C seed in a clean directory with live-object counts enabled and
+AddressSanitizer and UndefinedBehaviorSanitizer on the C bootstrap and
+runtime. The arm64 and x86-64 compilers reproduce their own objects and
+finish the self-build with zero live counted objects.
+
+The stress suite releases a 10-million-node typed list and a million
+nested mixed cells. It also makes 100 million allocating tail calls with
+a 256 KiB stack. The production runtime used 1.75 MiB peak RSS at 10
+million allocating calls and 1.73 MiB at 100 million. The runtime caches
+one released typed cell and one released mixed cell for reuse. Live
+aliases prevent reuse until the final reference is released.
+
+## Matched native arm64 measurements
+
+The pre-RC baseline was rebuilt from `8eb6b4f`. Each workload and
+implementation ran ten times, alternating order. Every timed workload
+phase lasted at least one second per sample. Darwin `wait4` supplied
+peak RSS. The C and Norn kernels and inputs are unchanged. The build
+commands, sample times, peak RSS, and executable sizes are in the
+[raw matched measurements](benchmarks/audit/rc-after.txt).
+
+| Workload | Input | Arena Norn median | RC Norn median | C -O3 median | RC / C |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Recursive fib | 25 | 311.286 µs | 247.098 µs | 185.253 µs | 1.33× |
+| Arithmetic loop | 100,000 | 107.161 µs | 107.278 µs | 106.780 µs | 1.00× |
+
+Fib improved 20.6%. The arithmetic median increased 0.11%, with
+overlapping sample ranges of 106.717–108.195 µs before and
+106.777–107.985 µs after. The median paired change was 0.04%. The
+arm64 hot instructions in both scalar kernels are identical before
+and after, apart from relocation. Both retain their integer overflow
+branches and have no reference-count operations in the kernels.
+
+| List implementation | Build µs | Sum µs | Separate cleanup µs | Peak RSS MiB | Executable bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Arena Norn | 19.686 | 13.607 | 0.169 | 2.09 | 121,032 |
+| RC Norn | 86.849 | 201.506 | 0.019 | 2.83 | 110,408 |
+| C contiguous | 2.153 | 9.646 | 0.091 | 1.97 | 34,280 |
+| C per-node malloc | 46.702 | 11.896 | 64.674 | 1.81 | 34,288 |
+
+Each list has 10,000 nodes and sums to 50,005,000. The C contiguous
+version allocates one block. The C per-node version calls `malloc`
+for each node. Both C versions free their storage in the separate
+cleanup phase. The RC Norn summation consumes the input and releases
+cells as it traverses them, so its sum time includes reclamation. Its
+construction time also includes per-node allocation and live-allocation
+bookkeeping. Those costs, larger cell metadata, and count updates in
+the traversal make the total slower than both C versions and the old
+bump allocator.
+
+| Scalar executable | Arena Norn RSS MiB / bytes | RC Norn RSS MiB / bytes | C RSS MiB / bytes |
+| --- | ---: | ---: | ---: |
+| Fib | 1.69 / 120,968 | 1.64 / 110,376 | 1.59 / 33,880 |
+| Arithmetic | 1.67 / 121,008 | 1.66 / 110,384 | 1.61 / 33,872 |
+
+| Compiler self-build | Median wall time | Peak RSS | Compiler object bytes | Executable bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Arena | 0.659 s | 702.14 MiB | 390,312 | 298,168 |
+| RC | 1.585 s | 106.64 MiB | 745,680 | 487,464 |
+
+All ten self-builds for each version emitted the matching compiler
+object byte-for-byte. Reference counting reduced the compiler's peak
+RSS by 84.8%. Self-build time increased, and the compiler object grew
+with the static quote data and the additional cleanup instructions.

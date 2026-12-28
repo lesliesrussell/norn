@@ -174,13 +174,20 @@ struct ValueBuilder {
 };
 static ValueBuilder *building_values;
 static struct Pair *pending_pairs;
+#ifndef NORN_RC_DEBUG
+static struct Pair *reusable_mixed_pair;
+#endif
 static struct WordPair *pending_lists;
 static struct Function *pending_closures;
 
 static struct Pair *new_mixed_pair(void) {
     register_managed_cleanup();
-    struct Pair *pair = allocate_managed(sizeof(*pair), MANAGED_MIXED_PAIR);
-    if (!pair) fail("out of memory");
+    struct Pair *pair = NULL;
+#ifndef NORN_RC_DEBUG
+    pair = reusable_mixed_pair;
+    reusable_mixed_pair = NULL;
+#endif
+    if (!pair) pair = allocate_managed(sizeof(*pair), MANAGED_MIXED_PAIR);
     *pair = (struct Pair){.references = 1, .as_sexp = {.tag = PAIR, .as.pair = pair}};
     return pair;
 }
@@ -197,8 +204,6 @@ static struct Pair *make_mixed_pair(Value first, Value rest) {
     struct Pair *pair = new_mixed_pair();
     pair->first = first;
     pair->rest = rest;
-    retain_value(first);
-    retain_value(rest);
     return pair;
 }
 
@@ -600,11 +605,12 @@ Value *nr_check_sexp_list(Value *value) {
     return value;
 }
 int nr_is_end(Value *value) { return sexp_value(value).tag == END; }
+struct Pair *nr_take_list(Value *value) { return list_view(sexp_value(value)); }
 Value *nr_box_list(struct Pair *list) {
     Value value = list_as_sexp(list);
-    Value *word = box(value);
-    release_value(value);
-    return word;
+    if (value.tag == PAIR) return &value.as.pair->as_sexp;
+    if (value.tag == TYPED_LIST) return &value.as.typed_list->as_sexp;
+    return &static_nil;
 }
 int nr_is_integer(Value *value) { return sexp_value(value).tag == INT; }
 int nr_is_string(Value *value) { return sexp_value(value).tag == STR; }
@@ -621,13 +627,6 @@ Value *nr_list_car(struct Pair *list) {
     if (!((uintptr_t)list & 1)) return box(list->first);
     Value value = list_as_sexp(list);
     return box(prim_car(&value));
-}
-struct Pair *nr_list_cdr(struct Pair *list) {
-    if (!list) return NULL;
-    Value value = list_as_sexp(list);
-    Value tail = prim_cdr(&value);
-    retain_value(tail);
-    return list_view(tail);
 }
 struct Pair *nr_list_cons(Value *head, struct Pair *tail) {
     return make_mixed_pair(sexp_value(head), list_as_sexp(tail));
@@ -693,13 +692,33 @@ uint64_t nr_word_car(struct WordPair *list) {
     if (!list) fail("car of an empty typed list");
     return list->head;
 }
-struct WordPair *nr_word_cdr(struct WordPair *list) {
-    return list ? list->tail : NULL;
+struct WordPair *nr_take_word_cdr(struct WordPair *list) {
+    if (!list) return NULL;
+    struct WordPair *tail = list->tail;
+    if (list->references == 1) list->tail = NULL;
+    else nr_word_list_retain(tail);
+    nr_word_list_release(list);
+    return tail;
+}
+struct Pair *nr_take_mixed_cdr(struct Pair *list) {
+    if (!list) return NULL;
+    Value value = list_as_sexp(list);
+    if (value.tag == TYPED_LIST) {
+        struct WordPair *tail = nr_take_word_cdr(value.as.typed_list->head);
+        return tail ? list_view(typed_list(tail, tail->element_type)) : NULL;
+    }
+    Value tail = value.as.pair->rest;
+    if (value.as.pair->references == 1) value.as.pair->rest = nil();
+    else retain_value(tail);
+    release_value(value);
+    return list_view(tail);
 }
 static void check_lists(void) {
 #ifndef NORN_RC_DEBUG
     free_managed(reusable_pair);
+    free_managed(reusable_mixed_pair);
     reusable_pair = NULL;
+    reusable_mixed_pair = NULL;
 #else
     if (live_typed_pairs || live_mixed_pairs) {
         fprintf(stderr, "norn: %zu live typed pairs and %zu live mixed pairs at exit\n",
@@ -792,6 +811,7 @@ static _Noreturn void norn_exit(int status) {
     string_boxes = NULL;
 #ifndef NORN_RC_DEBUG
     reusable_pair = NULL;
+    reusable_mixed_pair = NULL;
 #endif
 #ifdef NORN_COMPILER_DRIVER
     remove_temps();
@@ -808,9 +828,7 @@ struct WordPair *nr_unbox_word_list(Value *value, uint64_t element_type) {
 }
 struct Pair *nr_list_cons_integer(int64_t head, struct Pair *tail) {
     Value *word = box_integer(head);
-    struct Pair *pair = make_mixed_pair(sexp_value(word), list_as_sexp(tail));
-    nr_sexp_release(word);
-    return pair;
+    return make_mixed_pair(sexp_value(word), list_as_sexp(tail));
 }
 Value *nr_read_sexp(void) {
     ValueBuilder builder;
@@ -838,8 +856,16 @@ void nr_emit_symbol(const char *text) {
     if (!text) fail("emit expects a symbol");
     fputs(text, stdout);
 }
+Value *nr_cons_owned(Value *head, Value *tail) {
+    Value rest = sexp_value(tail);
+    if (rest.tag != NIL && rest.tag != PAIR && rest.tag != TYPED_LIST)
+        fail("cons expects a list tail");
+    return &make_mixed_pair(sexp_value(head), rest)->as_sexp;
+}
 Value *nr_cons(Value *head, Value *tail) {
-    return &make_mixed_pair(sexp_value(head), sexp_value(tail))->as_sexp;
+    nr_sexp_retain(head);
+    nr_sexp_retain(tail);
+    return nr_cons_owned(head, tail);
 }
 int nr_truth(Value *value) { return truth(sexp_value(value)); }
 int64_t nr_unbox_integer(Value *value) { return number(sexp_value(value)); }
@@ -959,6 +985,12 @@ static void drain_reference_queue(void) {
             pending_pairs = dead->next;
             release_value(dead->first);
             release_value(dead->rest);
+#ifndef NORN_RC_DEBUG
+            if (!reusable_mixed_pair) {
+                reusable_mixed_pair = dead;
+                continue;
+            }
+#endif
             free_managed(dead);
         } else if (pending_lists) {
             struct WordPair *dead = pending_lists;

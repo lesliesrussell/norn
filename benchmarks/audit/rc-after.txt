@@ -1,0 +1,170 @@
+Baseline 8eb6b4f and current sources, native arm64, ten alternating runs per case
+baseline builds
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -I. -Ibuild -c /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/llvm-runtime.c -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/llvm-runtime.o
++ /private/tmp/norn-pre-rc-baseline/nornc /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/fib-kernels.norn > /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/fib-norn.ll
++ cc -arch arm64 -O3 -Wno-override-module -c /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/fib-norn.ll -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/fib-norn.o
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DAUDIT_fib /private/tmp/norn-pre-rc-baseline/benchmarks/audit/driver.c /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/llvm-runtime.o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/fib-norn.o -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/fib-norn
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_fib -DAUDIT_fib -I. /private/tmp/norn-pre-rc-baseline/benchmarks/audit/c-adapter.c /private/tmp/norn-pre-rc-baseline/benchmarks/audit/driver.c -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/fib-c
++ /private/tmp/norn-pre-rc-baseline/nornc /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/arithmetic-kernels.norn > /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/arithmetic-norn.ll
++ cc -arch arm64 -O3 -Wno-override-module -c /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/arithmetic-norn.ll -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/arithmetic-norn.o
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DAUDIT_arithmetic /private/tmp/norn-pre-rc-baseline/benchmarks/audit/driver.c /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/llvm-runtime.o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/arithmetic-norn.o -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/arithmetic-norn
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_arithmetic -DAUDIT_arithmetic -I. /private/tmp/norn-pre-rc-baseline/benchmarks/audit/c-adapter.c /private/tmp/norn-pre-rc-baseline/benchmarks/audit/driver.c -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/arithmetic-c
++ /private/tmp/norn-pre-rc-baseline/nornc /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/list-kernels.norn > /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/list-norn.ll
++ cc -arch arm64 -O3 -Wno-override-module -c /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/list-norn.ll -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/list-norn.o
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DAUDIT_list /private/tmp/norn-pre-rc-baseline/benchmarks/audit/driver.c /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/llvm-runtime.o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/list-norn.o -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/list-norn
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_list -DAUDIT_list -I. /private/tmp/norn-pre-rc-baseline/benchmarks/audit/c-adapter.c /private/tmp/norn-pre-rc-baseline/benchmarks/audit/driver.c -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/list-c
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_list -DAUDIT_list -DAUDIT_NODE_MALLOC -I. /private/tmp/norn-pre-rc-baseline/benchmarks/audit/c-adapter.c /private/tmp/norn-pre-rc-baseline/benchmarks/audit/driver.c -o /private/tmp/norn-pre-rc-baseline/build/benchmark-audit-llvm/list-c-malloc
+current builds
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -I. -Ibuild -c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/llvm-runtime.c -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/llvm-runtime.o
++ /Users/leslierussell/repo/norn/nornc /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-kernels.norn > /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-norn.ll
++ cc -arch arm64 -O3 -Wno-override-module -c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-norn.ll -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-norn.o
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DAUDIT_fib /Users/leslierussell/repo/norn/benchmarks/audit/driver.c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/llvm-runtime.o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-norn.o -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-norn
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_fib -DAUDIT_fib -I. /Users/leslierussell/repo/norn/benchmarks/audit/c-adapter.c /Users/leslierussell/repo/norn/benchmarks/audit/driver.c -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/fib-c
++ /Users/leslierussell/repo/norn/nornc /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-kernels.norn > /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-norn.ll
++ cc -arch arm64 -O3 -Wno-override-module -c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-norn.ll -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-norn.o
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DAUDIT_arithmetic /Users/leslierussell/repo/norn/benchmarks/audit/driver.c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/llvm-runtime.o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-norn.o -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-norn
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_arithmetic -DAUDIT_arithmetic -I. /Users/leslierussell/repo/norn/benchmarks/audit/c-adapter.c /Users/leslierussell/repo/norn/benchmarks/audit/driver.c -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/arithmetic-c
++ /Users/leslierussell/repo/norn/nornc /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-kernels.norn > /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-norn.ll
++ cc -arch arm64 -O3 -Wno-override-module -c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-norn.ll -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-norn.o
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DAUDIT_list /Users/leslierussell/repo/norn/benchmarks/audit/driver.c /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/llvm-runtime.o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-norn.o -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-norn
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_list -DAUDIT_list -I. /Users/leslierussell/repo/norn/benchmarks/audit/c-adapter.c /Users/leslierussell/repo/norn/benchmarks/audit/driver.c -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-c
++ cc -arch arm64 -std=c17 -O3 -Wall -Wextra -Werror -DBENCH_list -DAUDIT_list -DAUDIT_NODE_MALLOC -I. /Users/leslierussell/repo/norn/benchmarks/audit/c-adapter.c /Users/leslierussell/repo/norn/benchmarks/audit/driver.c -o /Users/leslierussell/repo/norn/build/benchmark-audit-llvm/list-c-malloc
+INPUT fib 25 EXPECTED 75025
+fib arena 1 1.000246 3173.0 315.236684529 1.6875
+fib rc 1 1.000036 3919.0 255.17632056 1.640625
+fib c 1 1.000082 5381.0 185.854302117 1.59375
+fib c 2 1.000145 5346.0 187.082865683 1.59375
+fib rc 2 1.000071 4047.0 247.114158712 1.640625
+fib arena 2 1.000042 3187.0 313.78788825 1.6875
+fib arena 3 1.00017 3218.0 310.8048477 1.6875
+fib rc 3 1.000171 4074.0 245.50098187 1.625
+fib c 3 1.000077 5459.0 183.197838411 1.59375
+fib c 4 1.000146 5434.0 184.053367718 1.59375
+fib rc 4 1.000035 3961.0 252.470335782 1.640625
+fib arena 4 1.000264 3212.0 311.414694795 1.6875
+fib arena 5 1.000245 3187.0 313.851584636 1.6875
+fib rc 5 1.000233 4102.0 243.840321829 1.640625
+fib c 5 1.000016 5398.0 185.256761786 1.59375
+fib c 6 1.000006 5377.0 185.97842664 1.59375
+fib rc 6 1.000015 4067.0 245.885173432 1.640625
+fib arena 6 1.000123 3159.0 316.594808412 1.6875
+fib arena 7 1.000028 3225.0 310.086201472 1.6875
+fib rc 7 1.00005 4036.0 247.782457973 1.640625
+fib c 7 1.000166 5399.0 185.2502315 1.59375
+fib c 8 1.000071 5428.0 184.242999234 1.59375
+fib rc 8 1.00024 4081.0 245.096789994 1.640625
+fib arena 8 1.00006 3214.0 311.157436214 1.6875
+fib arena 9 1.000036 3239.0 308.74837907 1.6875
+fib rc 9 1.000117 4016.0 249.033117578 1.640625
+fib c 9 1.000003 5261.0 190.078502234 1.59375
+fib c 10 1.000178 5413.0 184.773323473 1.59375
+fib rc 10 1.000184 4048.0 247.081027669 1.640625
+fib arena 10 1.000029 3218.0 310.761031693 1.6875
+SUMMARY fib arena 1.0000915 3213.0 311.2860655045 1.6875 min_timed_seconds 1.000028 peak_MiB 1.6875 bytes 120968
+SUMMARY fib rc 1.0000939999999998 4047.5 247.0975931905 1.640625 min_timed_seconds 1.000015 peak_MiB 1.640625 bytes 110376
+SUMMARY fib c 1.0000795 5398.5 185.253496643 1.59375 min_timed_seconds 1.000003 peak_MiB 1.59375 bytes 33880
+INPUT arithmetic 100000 EXPECTED 625017
+arithmetic arena 1 1.000099 9308.0 107.445100994 1.671875
+arithmetic rc 1 1.00002 9289.0 107.656367713 1.65625
+arithmetic c 1 1.000083 9370.0 106.732444013 1.609375
+arithmetic c 2 1.000011 9364.0 106.793143989 1.609375
+arithmetic rc 2 1.000048 9261.0 107.984882831 1.65625
+arithmetic arena 2 1.000021 9329.0 107.194876185 1.671875
+arithmetic arena 3 1.000051 9243.0 108.195499314 1.671875
+arithmetic rc 3 1.000034 9306.0 107.461207851 1.65625
+arithmetic c 3 1.000092 9370.0 106.733404507 1.609375
+arithmetic c 4 1.000036 9357.0 106.875708006 1.609375
+arithmetic rc 4 1.000089 9324.0 107.259652557 1.65625
+arithmetic arena 4 1.000019 9261.0 107.981751421 1.671875
+arithmetic arena 5 1.000097 9325.0 107.249008047 1.671875
+arithmetic rc 5 1.0001 9321.0 107.295354557 1.65625
+arithmetic c 5 1.000076 9367.0 106.76588023 1.609375
+arithmetic c 6 1.000043 9281.0 107.751643152 1.609375
+arithmetic rc 6 1.000024 9289.0 107.656798333 1.65625
+arithmetic arena 6 1.000043 9371.0 106.716785789 1.671875
+arithmetic arena 7 1.000028 9364.0 106.794959392 1.671875
+arithmetic rc 7 1.000077 9366.0 106.777386279 1.65625
+arithmetic c 7 1.000001 9347.0 106.986305742 1.609375
+arithmetic c 8 1.000052 9372.0 106.706359361 1.609375
+arithmetic rc 8 1.000041 9355.0 106.899091403 1.65625
+arithmetic arena 8 1.00006 9358.0 106.86685189 1.671875
+arithmetic arena 9 1.000098 9359.0 106.859493516 1.671875
+arithmetic rc 9 1.000029 9362.0 106.817880793 1.65625
+arithmetic c 9 1.000016 9344.0 107.022260287 1.609375
+arithmetic c 10 1.00002 9401.0 106.373790039 1.609375
+arithmetic rc 10 1.00004 9329.0 107.196912835 1.65625
+arithmetic arena 10 1.000035 9335.0 107.12747724 1.671875
+SUMMARY arithmetic arena 1.000047 9332.0 107.16117671250001 1.671875 min_timed_seconds 1.000019 peak_MiB 1.671875 bytes 121008
+SUMMARY arithmetic rc 1.0000404999999999 9322.5 107.27750355699999 1.65625 min_timed_seconds 1.00002 peak_MiB 1.65625 bytes 110384
+SUMMARY arithmetic c 1.0000395 9365.5 106.77951210949999 1.609375 min_timed_seconds 1.000001 peak_MiB 1.609375 bytes 33872
+INPUT list 10000 EXPECTED 50005000
+list arena 1 1.000008032 73853.0 19.589657789 13.540520111 0.161794274 1.890625
+list rc 1 1.000029982 12106.0 82.606144232 189.615646685 0.019907424 2.828125
+list c 1 1.00000195 458411.0 2.18145278 8.978473626 0.095846317 1.96875
+list c-malloc 1 1.000002988 77896.0 51.918622888 12.837668015 71.435259418 1.796875
+list c-malloc 2 1.000003027 76253.0 51.593144077 13.114277822 71.10499183 1.8125
+list c 2 1.00000284 378001.0 2.645503159 7.284814685 0.118004819 1.96875
+list rc 2 1.000068977 9572.0 104.478580966 242.780404153 0.024132998 2.828125
+list arena 2 1.000010038 72569.0 19.872066823 13.780127028 0.172084314 1.890625
+list arena 3 1.000002969 73066.0 19.741849956 13.686296897 0.171147068 1.890625
+list rc 3 1.000037974 11275.0 88.695163969 210.729315092 0.01951255 2.828125
+list c 3 1.000002923 461072.0 2.168865 8.382764671 0.090732036 1.796875
+list c-malloc 3 1.00000699 83895.0 47.750390541 11.919744801 66.180761592 1.8125
+list c-malloc 4 1.000001947 87866.0 43.728303399 11.380988635 60.581248159 1.8125
+list c 4 1.00000086 467428.0 2.139368759 9.651439546 0.087994333 1.96875
+list rc 4 1.000047967 10677.0 93.663760167 217.995601216 0.020043236 2.828125
+list arena 4 1.000001961 66497.0 21.663398541 15.038301892 0.219980298 2.09375
+list arena 5 1.000013957 62100.0 22.999211514 16.103284329 0.268518655 2.09375
+list rc 5 1.000114006 8627.0 115.928365186 265.83064688 0.031065767 2.828125
+list c 5 1.000001129 386366.0 2.588222383 8.467292286 0.120393612 1.96875
+list c-malloc 5 1.000002987 73177.0 54.110430946 13.665536811 74.603577855 1.8125
+list c-malloc 6 1.000011032 79487.0 48.840892292 12.580812359 67.585315401 1.8125
+list c 6 1.000000948 461419.0 2.167229672 9.639880576 0.090971546 1.96875
+list rc 6 1.000069021 11121.0 89.926177572 209.489881171 0.019423113 2.828125
+list arena 6 1.000008032 73611.0 19.66647654 13.585035283 0.161388564 1.890625
+list arena 7 1.000001833 73972.0 19.551670934 13.518653448 0.161479414 1.890625
+list rc 7 1.000059974 11765.0 85.002972748 193.522058948 0.018189763 2.828125
+list c 7 1.000001031 479613.0 2.085016526 10.294039076 0.093610956 1.96875
+list c-malloc 7 1.000001924 84226.0 45.65279157 11.872841214 62.934818768 1.8125
+list c-malloc 8 1.000007028 84476.0 45.503598013 11.837764906 63.168047946 1.8125
+list c 8 1.000001976 478258.0 2.090925769 10.379552363 0.087703825 1.96875
+list rc 8 1.000043001 12228.0 81.783038973 190.881745944 0.016029137 2.828125
+list arena 8 1.000008075 73712.0 19.564980856 13.566421688 0.16848047 1.890625
+list arena 9 1.000009937 73378.0 19.706274916 13.628198332 0.169955702 2.09375
+list rc 9 1.000066001 12115.0 82.547750764 191.917044683 0.01906736 2.828125
+list c 9 1.000001066 480315.0 2.081969263 10.700787878 0.087001225 1.796875
+list c-malloc 9 1.00000796 89459.0 43.137918684 11.17839412 59.857934627 1.8125
+list c-malloc 10 1.000007926 89120.0 43.135996988 11.220914789 59.884358273 1.8125
+list c 10 1.000001061 480153.0 2.082671693 10.311769246 0.088807165 1.96875
+list rc 10 1.000007009 12130.0 82.440808667 189.059604265 0.01731258 2.828125
+list arena 10 1.000004052 73815.0 19.617570124 13.547436859 0.165007284 2.09375
+SUMMARY list arena 1.000008032 73494.5 19.686375728 13.6066168075 0.169218086 1.890625 min_timed_seconds 1.000001833 peak_MiB 2.09375 bytes 121032
+SUMMARY list rc 1.0000539705 11520.0 86.8490683585 201.5059700595 0.019467831499999998 2.828125 min_timed_seconds 1.000007009 peak_MiB 2.828125 bytes 110408
+SUMMARY list c 1.0000010975 464423.5 2.1532992154999997 9.645660061000001 0.090851791 1.96875 min_timed_seconds 1.00000086 peak_MiB 1.96875 bytes 34280
+SUMMARY list c-malloc 1.0000050085 84060.5 46.7015910555 11.896293007499999 64.674404769 1.8125 min_timed_seconds 1.000001924 peak_MiB 1.8125 bytes 34288
+SELF arena 1 0.6673506250372157 702.140625 object_bytes 390312 executable_bytes 298168
+SELF rc 1 1.5655467089964077 105.984375 object_bytes 745680 executable_bytes 487464
+SELF rc 2 1.581360207987018 105.421875 object_bytes 745680 executable_bytes 487464
+SELF arena 2 0.6731848330236971 702.140625 object_bytes 390312 executable_bytes 298168
+SELF arena 3 0.6573812920833007 702.140625 object_bytes 390312 executable_bytes 298168
+SELF rc 3 1.5758350410033017 106.640625 object_bytes 745680 executable_bytes 487464
+SELF rc 4 1.5961489159381017 105.90625 object_bytes 745680 executable_bytes 487464
+SELF arena 4 0.6598985410528257 702.140625 object_bytes 390312 executable_bytes 298168
+SELF arena 5 0.6577918329276145 702.125 object_bytes 390312 executable_bytes 298168
+SELF rc 5 1.5773105839034542 106.171875 object_bytes 745680 executable_bytes 487464
+SELF rc 6 1.5877128749853 105.515625 object_bytes 745680 executable_bytes 487464
+SELF arena 6 0.6580749589484185 702.140625 object_bytes 390312 executable_bytes 298168
+SELF arena 7 0.6574592079268768 702.140625 object_bytes 390312 executable_bytes 298168
+SELF rc 7 1.5935907919192687 105.890625 object_bytes 745680 executable_bytes 487464
+SELF rc 8 1.5955981250153854 106.03125 object_bytes 745680 executable_bytes 487464
+SELF arena 8 0.6584699579980224 702.140625 object_bytes 390312 executable_bytes 298168
+SELF arena 9 0.6611614170251414 702.140625 object_bytes 390312 executable_bytes 298168
+SELF rc 9 1.5986640830524266 106.171875 object_bytes 745680 executable_bytes 487464
+SELF rc 10 1.5830350409960374 106.109375 object_bytes 745680 executable_bytes 487464
+SELF arena 10 0.6706543751060963 702.140625 object_bytes 390312 executable_bytes 298168
+SELF SUMMARY arena median_seconds 0.6591842495254241 peak_MiB 702.140625
+SELF SUMMARY rc median_seconds 1.5853739579906687 peak_MiB 106.640625
+1
+TAIL ALLOCATIONS 10000000 seconds 1.5665433750255033 peak_MiB 1.75
+1
+TAIL ALLOCATIONS 100000000 seconds 0.5168812910560519 peak_MiB 1.734375

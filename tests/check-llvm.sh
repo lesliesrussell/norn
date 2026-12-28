@@ -7,7 +7,7 @@ export NORN_CC="${CC:-cc}"
 
 for arch in arm64 x86_64; do
     export NORN_ARCH="$arch"
-    "$NORN_CC" -arch "$arch" -O3 -std=c17 -Ibuild -c native_runtime.c -o "$tmp/runtime.o"
+    "$NORN_CC" -arch "$arch" -O3 -std=c17 ${CPPFLAGS:-} -Ibuild -c native_runtime.c -o "$tmp/runtime.o"
     for fixture in tail-calls callback-abi typed-closure rest-parameters sexp-widening; do
         ./nornc "tests/$fixture.norn" -o "$tmp/program.o"
         file "$tmp/program.o" | grep -F "Mach-O 64-bit object $arch" >/dev/null
@@ -23,7 +23,7 @@ for arch in arm64 x86_64; do
         cmp "$tmp/expected" "$tmp/actual"
     done
     ./nornc bootstrap.norn -o "$tmp/compiler.o"
-    "$NORN_CC" -arch "$arch" -O3 -std=c17 -Ibuild -DNORN_COMPILER_DRIVER \
+    "$NORN_CC" -arch "$arch" -O3 -std=c17 ${CPPFLAGS:-} -Ibuild -DNORN_COMPILER_DRIVER \
         -c native_runtime.c -o "$tmp/driver.o"
     "$NORN_CC" -arch "$arch" "$tmp/compiler.o" "$tmp/driver.o" -o "$tmp/compiler"
     "$tmp/compiler" bootstrap.norn -o "$tmp/rebuilt.o"
