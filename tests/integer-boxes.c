@@ -30,8 +30,22 @@ static void boundary(int64_t n, int inline_value) {
     nr_print_sexp(item);
     nr_finish_line();
     nr_integer_box_release(item);
+    nr_sexp_release(left);
+    nr_sexp_release(right);
+    nr_sexp_release(shared);
     assert(nr_live_integer_boxes() == 0);
     release_arena();
+}
+
+static void release_deep_mixed_data(void) {
+    Value *list = nr_nil();
+    for (size_t i = 0; i < 1000000; ++i) {
+        Value *next = nr_cons(list, nr_nil());
+        nr_sexp_release(list);
+        list = next;
+    }
+    nr_sexp_release(list);
+    assert(live_mixed_pairs == 0);
 }
 
 int main(int argc, char **argv) {
@@ -48,6 +62,7 @@ int main(int argc, char **argv) {
     boundary(INT64_C(1) << 62, 0);
     boundary(INT64_MIN, 0);
     boundary(INT64_MAX, 0);
+    release_deep_mixed_data();
     return 0;
 }
 

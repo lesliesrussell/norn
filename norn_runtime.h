@@ -11,6 +11,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef NORN_EXIT
+#define NORN_EXIT exit
+#endif
+
 typedef struct ArenaBlock ArenaBlock;
 struct ArenaBlock {
     ArenaBlock *next;
@@ -30,7 +34,7 @@ static inline _Noreturn void fail(const char *message) {
                 source_line ? source_line : 1, message);
         fputs("help: check the arguments and predicates in the macro body\n", stderr);
     } else fprintf(stderr, "norn: %s\n", message);
-    exit(1);
+    NORN_EXIT(1);
 }
 
 static inline void *allocate(size_t size) {
@@ -74,16 +78,35 @@ struct Value {
         struct Function *function;
     } as;
     size_t source_line;
+#ifdef NORN_NATIVE_RUNTIME
+    void *integer_owner;
+#endif
 };
-struct Pair { Value first, rest; };
+struct Pair {
+    Value first, rest;
+#ifdef NORN_NATIVE_RUNTIME
+    size_t references;
+    struct Pair *next;
+    Value as_sexp;
+#endif
+};
+struct TypedList {
+    struct WordPair *head;
+    uint64_t element_type;
+#ifdef NORN_NATIVE_RUNTIME
+    Value as_sexp;
+#endif
+};
 struct WordPair {
     uint64_t head;
     struct WordPair *tail;
     uint64_t element_type;
     size_t references;
     struct WordPair *pending;
+#ifdef NORN_NATIVE_RUNTIME
+    struct TypedList view;
+#endif
 };
-struct TypedList { struct WordPair *head; uint64_t element_type; };
 enum WordType { WORD_INT = 1, WORD_BOOL, WORD_SYMBOL, WORD_STRING, WORD_LIST };
 static const uint64_t WORD_TYPE_BASE = 8;
 
@@ -99,6 +122,9 @@ struct Function {
     struct Function *pending;
     const char *signature;
     struct EvalFunction *interpreted;
+#ifdef NORN_NATIVE_RUNTIME
+    Value as_sexp;
+#endif
 };
 struct Env { int id; Value value; Env *outer; };
 
@@ -111,7 +137,7 @@ typedef struct StringBox StringBox;
 struct StringBox {
     StringBox *next, **previous;
     size_t references;
-    int legacy_root;
+    StringBox *build_next;
     char text[];
 };
 static inline StringBox *string_box_word(const char *word) {
@@ -127,10 +153,18 @@ static inline const char *string_text(const char *word) {
     return word;
 }
 static inline Value string(const char *s) { return (Value){.tag = STR, .as.string = s}; }
+#ifdef NORN_NATIVE_RUNTIME
+static struct Pair *new_interpreted_pair(void);
+#endif
 static inline Value cons(Value first, Value rest) {
     if (rest.tag != NIL && rest.tag != PAIR && rest.tag != TYPED_LIST) fail("cons expects a list tail");
+#ifdef NORN_NATIVE_RUNTIME
+    struct Pair *p = new_interpreted_pair();
+#else
     struct Pair *p = allocate(sizeof(*p));
-    *p = (struct Pair){.first = first, .rest = rest};
+#endif
+    p->first = first;
+    p->rest = rest;
     return (Value){.tag = PAIR, .as.pair = p};
 }
 static inline Value first(Value v) {
@@ -151,8 +185,13 @@ static inline int truth(Value v) {
 static inline Value boolean(int value) { return value ? symbol("t") : nil(); }
 static inline Value typed_list(struct WordPair *head, uint64_t element_type) {
     if (!head) return nil();
+#ifdef NORN_NATIVE_RUNTIME
+    (void)element_type;
+    struct TypedList *view = &head->view;
+#else
     struct TypedList *view = allocate(sizeof(*view));
     *view = (struct TypedList){head, element_type};
+#endif
     return (Value){.tag = TYPED_LIST, .as.typed_list = view};
 }
 static inline Value unpack_word(uint64_t bits, uint64_t type) {
@@ -206,7 +245,7 @@ static inline void advance(Reader *r) {
 static inline _Noreturn void read_error(Reader *r, const char *message) {
     fprintf(stderr, "%s:%zu: %s\n", source_filename, r->line, message);
     fputs("help: check the form and its delimiters at this line\n", stderr);
-    exit(1);
+    NORN_EXIT(1);
 }
 static inline int delimiter(int ch) {
     return ch == EOF || isspace(ch) || ch == '(' || ch == ')' || ch == '\'' || ch == ';' || ch == '|' || ch == '#' || ch == '`' || ch == ',' || ch == '"';
@@ -510,7 +549,7 @@ static inline _Noreturn void checked_list_error(const ListPosition *position, co
         fputs(": ", stderr);
     }
     fprintf(stderr, "expected %s\n", expected);
-    exit(1);
+    NORN_EXIT(1);
 }
 
 typedef struct WordPair *(*WordPairConstructor)(uint64_t, struct WordPair *, uint64_t);
@@ -692,7 +731,7 @@ static inline Value prim_abi_mismatch(const Value *args) {
 static inline Value prim_abi_audit_finish(const Value *args) {
     (void)args;
     fprintf(stderr, "ABI mismatches: %zu\n", abi_mismatches);
-    exit(abi_mismatches ? 1 : 0);
+    NORN_EXIT(abi_mismatches ? 1 : 0);
 }
 
 static inline Value prim_capture_cycle_error(const Value *a) {
@@ -700,7 +739,7 @@ static inline Value prim_capture_cycle_error(const Value *a) {
             source_filename, a[0].source_line ? a[0].source_line : (source_line ? source_line : 1),
             a[0].tag == SYM ? a[0].as.symbol : "<unknown>");
     fputs("help: pass the changing value explicitly or declare a cycle-safe type\n", stderr);
-    exit(1);
+    NORN_EXIT(1);
 }
 
 static inline Value prim_error(const Value *a) {
@@ -716,7 +755,7 @@ static inline Value prim_error(const Value *a) {
             fputs("help: borrow before consuming the value, or use the new owner\n", stderr);
         else
             fputs("help: check the form and its operands at this line\n", stderr);
-        exit(1);
+        NORN_EXIT(1);
     }
     fail(message);
 }

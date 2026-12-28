@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define NORN_NATIVE_RUNTIME
+static _Noreturn void norn_exit(int status);
+#define NORN_EXIT norn_exit
 #include "norn_runtime.h"
 
 extern void norn_entry(Env *);
@@ -10,7 +12,63 @@ extern void norn_entry(Env *);
 #include <unistd.h>
 
 extern char **environ;
+static void remove_temps(void);
 #endif
+
+/* Fatal diagnostics do not return to generated frames. Keep their
+   allocations available for process teardown, independently of RC. */
+enum ManagedKind {
+    MANAGED_INTEGER, MANAGED_STRING, MANAGED_MIXED_PAIR, MANAGED_TYPED_PAIR,
+    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_KIND_COUNT
+};
+#ifdef NORN_RC_DEBUG
+static size_t live_objects[MANAGED_KIND_COUNT];
+#define live_integer_boxes live_objects[MANAGED_INTEGER]
+#define live_string_boxes live_objects[MANAGED_STRING]
+#define live_mixed_pairs live_objects[MANAGED_MIXED_PAIR]
+#define live_typed_pairs live_objects[MANAGED_TYPED_PAIR]
+#define live_word_cells live_objects[MANAGED_CELL]
+#define live_closures live_objects[MANAGED_CLOSURE]
+#endif
+union ManagedAllocation {
+    struct {
+        union ManagedAllocation *next, **previous;
+#ifdef NORN_RC_DEBUG
+        enum ManagedKind kind;
+#endif
+    } links;
+    max_align_t alignment;
+};
+typedef union ManagedAllocation ManagedAllocation;
+static ManagedAllocation *managed_allocations;
+
+static void *allocate_managed(size_t size, enum ManagedKind kind) {
+    if (size > SIZE_MAX - sizeof(ManagedAllocation)) fail("allocation too large");
+    ManagedAllocation *entry = malloc(sizeof(*entry) + size);
+    if (!entry) fail("out of memory");
+    entry->links.next = managed_allocations;
+    entry->links.previous = &managed_allocations;
+    if (managed_allocations) managed_allocations->links.previous = &entry->links.next;
+    managed_allocations = entry;
+#ifdef NORN_RC_DEBUG
+    entry->links.kind = kind;
+    ++live_objects[kind];
+#else
+    (void)kind;
+#endif
+    return entry + 1;
+}
+
+static void free_managed(void *allocation) {
+    if (!allocation) return;
+    ManagedAllocation *entry = (ManagedAllocation *)allocation - 1;
+    *entry->links.previous = entry->links.next;
+    if (entry->links.next) entry->links.next->links.previous = entry->links.previous;
+#ifdef NORN_RC_DEBUG
+    --live_objects[entry->links.kind];
+#endif
+    free(entry);
+}
 
 static Value static_nil = {.tag = NIL};
 static Value static_true = {.tag = SYM, .as.symbol = "t"};
@@ -29,12 +87,69 @@ struct IntegerBox {
     int64_t value;
 };
 static IntegerBox *integer_boxes;
-#ifdef NORN_RC_DEBUG
-static size_t live_integer_boxes;
-#endif
 
 static void release_managed_storage(void);
-static void release_boxed_closures(void);
+static void check_closures(void);
+static void drain_reference_queue(void);
+static void retain_value(Value value);
+static void release_value(Value value);
+void nr_word_list_retain(struct WordPair *list);
+void nr_word_list_release(struct WordPair *list);
+void nr_closure_retain(struct Function *function);
+void nr_closure_release(struct Function *function);
+
+typedef struct ValueBuilder ValueBuilder;
+struct ValueBuilder {
+    ValueBuilder *previous;
+    struct Pair *pairs;
+    StringBox *strings;
+};
+static ValueBuilder *building_values;
+static ValueBuilder installed_builder;
+static Value installed_forms;
+static struct Pair *pending_pairs;
+static struct WordPair *pending_lists;
+static struct Function *pending_closures;
+
+static void register_managed_cleanup(void);
+
+static struct Pair *new_mixed_pair(void) {
+    register_managed_cleanup();
+    struct Pair *pair = allocate_managed(sizeof(*pair), MANAGED_MIXED_PAIR);
+    if (!pair) fail("out of memory");
+    *pair = (struct Pair){.references = 1, .as_sexp = {.tag = PAIR, .as.pair = pair}};
+#ifdef NORN_RC_DEBUG
+
+#endif
+    return pair;
+}
+
+static struct Pair *new_interpreted_pair(void) {
+    if (!building_values) {
+        struct Pair *pair = allocate(sizeof(*pair));
+        *pair = (struct Pair){0};
+        return pair;
+    }
+    struct Pair *pair = new_mixed_pair();
+    pair->next = building_values->pairs;
+    building_values->pairs = pair;
+    return pair;
+}
+
+static struct Pair *make_mixed_pair(Value first, Value rest) {
+    struct Pair *pair = new_mixed_pair();
+    pair->first = first;
+    pair->rest = rest;
+    retain_value(first);
+    retain_value(rest);
+    return pair;
+}
+
+static void start_building_values(ValueBuilder *builder) {
+    *builder = (ValueBuilder){.previous = building_values};
+    building_values = builder;
+}
+
 static void check_word_cells(void);
 
 static void register_managed_cleanup(void) {
@@ -54,7 +169,7 @@ static void release_integer_storage(void) {
     while (integer_boxes) {
         IntegerBox *box = integer_boxes;
         integer_boxes = box->next;
-        free(box);
+        free_managed(box);
     }
 }
 
@@ -62,13 +177,13 @@ static Value *box_integer(int64_t value) {
     if (value >= inline_integer_min && value <= inline_integer_max)
         return (Value *)(uintptr_t)(((uint64_t)value << 1) | INLINE_INTEGER_TAG);
     register_managed_cleanup();
-    IntegerBox *box = malloc(sizeof(*box));
+    IntegerBox *box = allocate_managed(sizeof(*box), MANAGED_INTEGER);
     if (!box) fail("out of memory");
     *box = (IntegerBox){integer_boxes, &integer_boxes, 1, value};
     if (integer_boxes) integer_boxes->previous = &box->next;
     integer_boxes = box;
 #ifdef NORN_RC_DEBUG
-    ++live_integer_boxes;
+
 #endif
     return (Value *)((uintptr_t)box | INTEGER_BOX_TAG);
 }
@@ -98,9 +213,9 @@ void nr_integer_box_release(Value *word) {
     *box->previous = box->next;
     if (box->next) box->next->previous = box->previous;
 #ifdef NORN_RC_DEBUG
-    --live_integer_boxes;
+
 #endif
-    free(box);
+    free_managed(box);
 }
 
 #ifdef NORN_RC_DEBUG
@@ -109,7 +224,6 @@ size_t nr_live_integer_boxes(void) { return live_integer_boxes; }
 
 static StringBox *string_boxes;
 #ifdef NORN_RC_DEBUG
-static size_t live_string_boxes;
 size_t nr_live_string_boxes(void) { return live_string_boxes; }
 #endif
 
@@ -138,44 +252,31 @@ void nr_release_string(const char *word) {
     *box->previous = box->next;
     if (box->next) box->next->previous = box->previous;
 #ifdef NORN_RC_DEBUG
-    --live_string_boxes;
-#endif
-    free(box);
-}
 
-static void retain_legacy_string(Value value) {
-    if (value.tag != STR) return;
-    const char *word = value.as.string;
-    StringBox *box = checked_string_box(word);
-    if (box && !box->legacy_root) {
-        nr_retain_string(word);
-        box->legacy_root = 1;
-    }
+#endif
+    free_managed(box);
 }
 
 static const char *read_counted_string(const char *text, unsigned depth) {
+    (void)depth;
     size_t length = strlen(text) + 1;
     if (length > SIZE_MAX - sizeof(StringBox)) fail("string too long");
     register_managed_cleanup();
-    StringBox *box = malloc(sizeof(*box) + length);
+    StringBox *box = allocate_managed(sizeof(*box) + length, MANAGED_STRING);
     if (!box) fail("out of memory");
-    *box = (StringBox){.next = string_boxes, .previous = &string_boxes,
-                       .references = 1, .legacy_root = depth != 0};
+    *box = (StringBox){.next = string_boxes, .previous = &string_boxes, .references = 1,
+                       .build_next = building_values->strings};
     if (string_boxes) string_boxes->previous = &box->next;
     string_boxes = box;
+    building_values->strings = box;
     memcpy(box->text, text, length);
 #ifdef NORN_RC_DEBUG
-    ++live_string_boxes;
+
 #endif
     return (const char *)((uintptr_t)box | STRING_BOX_TAG);
 }
 
-static void release_string_storage(void) {
-    for (StringBox *box = string_boxes; box;) {
-        StringBox *next = box->next;
-        if (box->legacy_root) nr_release_string((const char *)((uintptr_t)box | STRING_BOX_TAG));
-        box = next;
-    }
+static void check_strings(void) {
 #ifdef NORN_RC_DEBUG
     if (live_string_boxes) {
         fprintf(stderr, "norn: %zu live strings at exit\n", live_string_boxes);
@@ -184,16 +285,65 @@ static void release_string_storage(void) {
 #endif
 }
 
-void nr_sexp_retain(Value *word) {
-    const char *text = (const char *)word;
-    if (string_box_word(text)) nr_retain_string(text);
-    else nr_integer_box_retain(word);
+static void retain_value(Value value) {
+    switch (value.tag) {
+    case INT:
+        if (value.integer_owner) nr_integer_box_retain(value.integer_owner);
+        break;
+    case STR: nr_retain_string(value.as.string); break;
+    case PAIR:
+        if (value.as.pair->references) {
+            if (value.as.pair->references == SIZE_MAX) fail("list reference count overflow");
+            ++value.as.pair->references;
+        }
+        break;
+    case TYPED_LIST: nr_word_list_retain(value.as.typed_list->head); break;
+    case FN: nr_closure_retain(value.as.function); break;
+    default: break;
+    }
 }
 
-void nr_sexp_release(Value *word) {
-    const char *text = (const char *)word;
-    if (string_box_word(text)) nr_release_string(text);
-    else nr_integer_box_release(word);
+static void release_value(Value value) {
+    switch (value.tag) {
+    case INT:
+        if (value.integer_owner) nr_integer_box_release(value.integer_owner);
+        break;
+    case STR: nr_release_string(value.as.string); break;
+    case PAIR: {
+        struct Pair *pair = value.as.pair;
+        if (pair->references && --pair->references == 0) {
+            pair->next = pending_pairs;
+            pending_pairs = pair;
+            drain_reference_queue();
+        }
+        break;
+    }
+    case TYPED_LIST: nr_word_list_release(value.as.typed_list->head); break;
+    case FN: nr_closure_release(value.as.function); break;
+    default: break;
+    }
+}
+
+static void finish_building_values(ValueBuilder *builder) {
+    building_values = builder->previous;
+    for (struct Pair *pair = builder->pairs; pair; pair = pair->next) {
+        if (pair->first.tag == INT && !pair->first.integer_owner &&
+            (pair->first.as.integer < inline_integer_min || pair->first.as.integer > inline_integer_max))
+            pair->first.integer_owner = box_integer(pair->first.as.integer);
+        else
+            retain_value(pair->first);
+        retain_value(pair->rest);
+    }
+    while (builder->pairs) {
+        struct Pair *pair = builder->pairs;
+        builder->pairs = pair->next;
+        release_value(pair->as_sexp);
+    }
+    while (builder->strings) {
+        StringBox *box = builder->strings;
+        builder->strings = box->build_next;
+        nr_release_string((const char *)((uintptr_t)box | STRING_BOX_TAG));
+    }
 }
 
 static Value sexp_value(Value *word) {
@@ -206,11 +356,31 @@ static Value sexp_value(Value *word) {
     }
     if (checked_string_box((const char *)word)) return string((const char *)word);
     IntegerBox *box = integer_box(word);
-    return box ? integer(box->value) : *word;
+    if (!box) return *word;
+    Value value = integer(box->value);
+    value.integer_owner = word;
+    return value;
 }
 
 static Value *box(Value value) {
-    if (value.tag == INT) return box_integer(value.as.integer);
+    if (value.tag == INT) {
+        if (!value.integer_owner) return box_integer(value.as.integer);
+        nr_integer_box_retain(value.integer_owner);
+        return value.integer_owner;
+    }
+    if (value.tag == PAIR && value.as.pair->references) {
+        retain_value(value);
+        if (value.source_line) value.as.pair->as_sexp.source_line = value.source_line;
+        return &value.as.pair->as_sexp;
+    }
+    if (value.tag == TYPED_LIST) {
+        retain_value(value);
+        return &value.as.typed_list->as_sexp;
+    }
+    if (value.tag == FN && value.as.function->code) {
+        retain_value(value);
+        return &value.as.function->as_sexp;
+    }
     if (value.tag == STR && string_box_word(value.as.string)) {
         nr_retain_string(value.as.string);
         return (Value *)value.as.string;
@@ -225,6 +395,9 @@ static Value *box(Value value) {
     *result = value;
     return result;
 }
+
+void nr_sexp_retain(Value *word) { retain_value(sexp_value(word)); }
+void nr_sexp_release(Value *word) { release_value(sexp_value(word)); }
 
 Value *nr_nil(void) { return box(nil()); }
 Value *nr_integer(int64_t n) { return box(integer(n)); }
@@ -275,13 +448,25 @@ struct Pair *nr_print_mixed_list(struct Pair *list) {
     return list;
 }
 
-struct Pair *nr_unbox_list(Value *value) { return list_view(sexp_value(value)); }
+void nr_mixed_list_retain(struct Pair *list) { retain_value(list_as_sexp(list)); }
+void nr_mixed_list_release(struct Pair *list) { release_value(list_as_sexp(list)); }
+struct Pair *nr_unbox_list(Value *value) {
+    Value decoded = sexp_value(value);
+    struct Pair *list = list_view(decoded);
+    retain_value(decoded);
+    return list;
+}
 Value *nr_check_sexp_list(Value *value) {
     (void)list_view(sexp_value(value));
     return value;
 }
 int nr_is_end(Value *value) { return sexp_value(value).tag == END; }
-Value *nr_box_list(struct Pair *list) { return box(list_as_sexp(list)); }
+Value *nr_box_list(struct Pair *list) {
+    Value value = list_as_sexp(list);
+    Value *word = box(value);
+    release_value(value);
+    return word;
+}
 int nr_is_integer(Value *value) { return sexp_value(value).tag == INT; }
 int nr_is_string(Value *value) { return sexp_value(value).tag == STR; }
 int nr_is_pair(Value *value) { return prim_consp((Value[]){sexp_value(value)}).tag != NIL; }
@@ -294,28 +479,26 @@ int nr_equal_sexp(Value *left, Value *right) {
 Value *nr_list_car(struct Pair *list) {
     static Value empty = {.tag = NIL};
     if (!list) return &empty;
-    if (!((uintptr_t)list & 1)) return (list->first.tag == INT || list->first.tag == STR) ? box(list->first) : &list->first;
+    if (!((uintptr_t)list & 1)) return box(list->first);
     Value value = list_as_sexp(list);
     return box(prim_car(&value));
 }
 struct Pair *nr_list_cdr(struct Pair *list) {
     if (!list) return NULL;
-    if (!((uintptr_t)list & 1)) return list_view(list->rest);
     Value value = list_as_sexp(list);
-    return list_view(prim_cdr(&value));
+    Value tail = prim_cdr(&value);
+    retain_value(tail);
+    return list_view(tail);
 }
 struct Pair *nr_list_cons(Value *head, struct Pair *tail) {
-    Value value = sexp_value(head);
-    retain_legacy_string(value);
-    return cons(value, list_as_sexp(tail)).as.pair;
+    return make_mixed_pair(sexp_value(head), list_as_sexp(tail));
 }
 _Noreturn void nr_scalar_error(const char *message) { fail(message ? message : "nil"); }
-static void release_typed_list_roots(void);
+
 #ifndef NORN_RC_DEBUG
 static struct WordPair *reusable_pair;
 #endif
 #ifdef NORN_RC_DEBUG
-static size_t live_typed_pairs;
 size_t nr_live_typed_pairs(void) { return live_typed_pairs; }
 #endif
 struct WordPair *nr_word_cons(uint64_t head, struct WordPair *tail, uint64_t element_type) {
@@ -325,13 +508,15 @@ struct WordPair *nr_word_cons(uint64_t head, struct WordPair *tail, uint64_t ele
     pair = reusable_pair;
     reusable_pair = NULL;
 #endif
-    if (!pair) pair = malloc(sizeof(*pair));
+    if (!pair) pair = allocate_managed(sizeof(*pair), MANAGED_TYPED_PAIR);
     if (!pair) fail("out of memory");
 #ifdef NORN_RC_DEBUG
-    ++live_typed_pairs;
+
 #endif
     *pair = (struct WordPair){.head = head, .tail = tail, .element_type = element_type,
                              .references = 1};
+    pair->view = (struct TypedList){.head = pair, .element_type = element_type,
+                    .as_sexp = {.tag = TYPED_LIST, .as.typed_list = &pair->view}};
     return pair;
 }
 struct WordPair *nr_checked_list(Value *value, uint64_t element_type) {
@@ -351,26 +536,24 @@ static void queue_dead_list(struct WordPair **pending, struct WordPair *list) {
     *pending = list;
 }
 void nr_word_list_release(struct WordPair *list) {
-    struct WordPair *pending = NULL;
-    queue_dead_list(&pending, list);
-    while (pending) {
-        struct WordPair *dead = pending;
-        pending = dead->pending;
-        queue_dead_list(&pending, dead->tail);
-        if (dead->element_type % WORD_TYPE_BASE == WORD_LIST)
-            queue_dead_list(&pending, (struct WordPair *)(uintptr_t)dead->head);
-        else if (dead->element_type % WORD_TYPE_BASE == WORD_STRING)
-            nr_release_string((const char *)(uintptr_t)dead->head);
+    queue_dead_list(&pending_lists, list);
+    drain_reference_queue();
+}
+static void destroy_word_pair(struct WordPair *dead) {
+    queue_dead_list(&pending_lists, dead->tail);
+    if (dead->element_type % WORD_TYPE_BASE == WORD_LIST)
+        queue_dead_list(&pending_lists, (struct WordPair *)(uintptr_t)dead->head);
+    else if (dead->element_type % WORD_TYPE_BASE == WORD_STRING)
+        nr_release_string((const char *)(uintptr_t)dead->head);
 #ifdef NORN_RC_DEBUG
-        --live_typed_pairs;
+
 #else
-        if (!reusable_pair) {
-            reusable_pair = dead;
-            continue;
-        }
-#endif
-        free(dead);
+    if (!reusable_pair) {
+        reusable_pair = dead;
+        return;
     }
+#endif
+    free_managed(dead);
 }
 uint64_t nr_word_car(struct WordPair *list) {
     if (!list) fail("car of an empty typed list");
@@ -379,36 +562,23 @@ uint64_t nr_word_car(struct WordPair *list) {
 struct WordPair *nr_word_cdr(struct WordPair *list) {
     return list ? list->tail : NULL;
 }
-typedef struct TypedListRoot TypedListRoot;
-struct TypedListRoot { struct WordPair *list; TypedListRoot *next; };
-static TypedListRoot *typed_list_roots;
-static void release_typed_list_roots(void) {
-    while (typed_list_roots) {
-        TypedListRoot *root = typed_list_roots;
-        typed_list_roots = root->next;
-        nr_word_list_release(root->list);
-        free(root);
-    }
+static void check_lists(void) {
 #ifndef NORN_RC_DEBUG
-    free(reusable_pair);
+    free_managed(reusable_pair);
     reusable_pair = NULL;
 #else
-    if (live_typed_pairs) {
-        fprintf(stderr, "norn: %zu live typed pairs at exit\n", live_typed_pairs);
+    if (live_typed_pairs || live_mixed_pairs) {
+        fprintf(stderr, "norn: %zu live typed pairs and %zu live mixed pairs at exit\n",
+                live_typed_pairs, live_mixed_pairs);
         abort();
     }
 #endif
 }
+
 Value *nr_box_word_list(struct WordPair *list, uint64_t element_type) {
-    if (list) {
-        TypedListRoot *root = malloc(sizeof(*root));
-        if (!root) fail("out of memory");
-        *root = (TypedListRoot){list, typed_list_roots};
-        typed_list_roots = root;
-    }
-    return box(typed_list(list, element_type));
+    (void)element_type;
+    return list ? &list->view.as_sexp : &static_nil;
 }
-void nr_closure_release(struct Function *function);
 
 typedef struct GlobalRoot GlobalRoot;
 struct GlobalRoot {
@@ -424,6 +594,7 @@ static void release_global_reference(uint64_t value, int kind) {
     case 1: nr_word_list_release((struct WordPair *)(uintptr_t)value); break;
     case 2: nr_closure_release((struct Function *)(uintptr_t)value); break;
     case 3: nr_release_string((const char *)(uintptr_t)value); break;
+    case 4: nr_mixed_list_release((struct Pair *)(uintptr_t)value); break;
     }
 }
 
@@ -449,11 +620,39 @@ static void release_managed_storage(void) {
         release_global_reference(*root->address, root->kind);
         free(root);
     }
-    release_boxed_closures();
-    release_typed_list_roots();
+    while (building_values) finish_building_values(building_values);
+    finish_building_values(&installed_builder);
+    release_value(installed_forms);
+    installed_forms = nil();
+    check_closures();
+    check_lists();
     release_integer_storage();
-    release_string_storage();
+    check_strings();
     check_word_cells();
+}
+
+static _Noreturn void norn_exit(int status) {
+    /* All remaining references belong to frames that will never resume.
+       Free each allocation once without traversing edges into freed data. */
+    while (managed_allocations) free_managed(managed_allocations + 1);
+    while (global_roots) {
+        GlobalRoot *root = global_roots;
+        global_roots = root->next;
+        free(root);
+    }
+    building_values = NULL;
+    installed_builder = (ValueBuilder){0};
+    installed_forms = nil();
+    integer_boxes = NULL;
+    string_boxes = NULL;
+#ifndef NORN_RC_DEBUG
+    reusable_pair = NULL;
+#endif
+#ifdef NORN_COMPILER_DRIVER
+    remove_temps();
+#endif
+    release_arena();
+    exit(status);
 }
 
 struct WordPair *nr_unbox_word_list(Value *value, uint64_t element_type) {
@@ -464,14 +663,26 @@ struct WordPair *nr_unbox_word_list(Value *value, uint64_t element_type) {
     return decoded.as.typed_list->head;
 }
 struct Pair *nr_list_cons_integer(int64_t head, struct Pair *tail) {
-    return cons(integer(head), list_as_sexp(tail)).as.pair;
+    Value *word = box_integer(head);
+    struct Pair *pair = make_mixed_pair(sexp_value(word), list_as_sexp(tail));
+    nr_sexp_release(word);
+    return pair;
 }
 Value *nr_read_sexp(void) {
-    Value value = read_input(read_counted_string);
-    return value.tag == STR ? (Value *)value.as.string : box(value);
+    ValueBuilder builder;
+    start_building_values(&builder);
+    Value *result = box(read_input(read_counted_string));
+    finish_building_values(&builder);
+    return result;
 }
 struct Pair *nr_expand_program_word(struct Pair *forms) {
-    return list_view(expand_program(list_as_sexp(forms)));
+    ValueBuilder builder;
+    start_building_values(&builder);
+    Value value = expand_program(list_as_sexp(forms));
+    retain_value(value);
+    finish_building_values(&builder);
+    nr_mixed_list_release(forms);
+    return list_view(value);
 }
 void nr_print_sexp(Value *value) { print_value(sexp_value(value)); }
 uint64_t nr_print_word(uint64_t word, uint64_t type) {
@@ -484,9 +695,7 @@ void nr_emit_symbol(const char *text) {
     fputs(text, stdout);
 }
 Value *nr_cons(Value *head, Value *tail) {
-    Value value = sexp_value(head);
-    retain_legacy_string(value);
-    return box(cons(value, sexp_value(tail)));
+    return &make_mixed_pair(sexp_value(head), sexp_value(tail))->as_sexp;
 }
 int nr_truth(Value *value) { return truth(sexp_value(value)); }
 int64_t nr_unbox_integer(Value *value) { return number(sexp_value(value)); }
@@ -506,17 +715,14 @@ typedef struct WordCell {
     size_t references;
     int kind;
 } WordCell;
-#ifdef NORN_RC_DEBUG
-static size_t live_word_cells;
-#endif
 
 WordCell *nr_word_cell(uint64_t value, int kind) {
     register_managed_cleanup();
-    WordCell *cell = malloc(sizeof(*cell));
+    WordCell *cell = allocate_managed(sizeof(*cell), MANAGED_CELL);
     if (!cell) fail("out of memory");
     *cell = (WordCell){.value = value, .references = 1, .kind = kind};
 #ifdef NORN_RC_DEBUG
-    ++live_word_cells;
+
 #endif
     return cell;
 }
@@ -528,9 +734,9 @@ void nr_word_cell_release(WordCell *cell) {
     if (--cell->references) return;
     release_global_reference(cell->value, cell->kind);
 #ifdef NORN_RC_DEBUG
-    --live_word_cells;
+
 #endif
-    free(cell);
+    free_managed(cell);
 }
 static void check_word_cells(void) {
 #ifdef NORN_RC_DEBUG
@@ -542,12 +748,10 @@ static void check_word_cells(void) {
 }
 
 enum CaptureKind {
-    CAPTURE_UNCOUNTED, CAPTURE_SEXP, CAPTURE_LIST, CAPTURE_FUNCTION, CAPTURE_STRING, CAPTURE_CELL
+    CAPTURE_UNCOUNTED, CAPTURE_SEXP, CAPTURE_LIST, CAPTURE_FUNCTION, CAPTURE_STRING, CAPTURE_CELL,
+    CAPTURE_MIXED_LIST
 };
 
-#ifdef NORN_RC_DEBUG
-static size_t live_closures;
-#endif
 
 struct Function *nr_word_closure(size_t arity, const char *signature, NativeCode code,
                                 size_t count, const uint64_t *source, int constant) {
@@ -559,17 +763,18 @@ struct Function *nr_word_closure(size_t arity, const char *signature, NativeCode
         function = allocate(sizeof(*function) + bytes);
     } else {
         register_managed_cleanup();
-        function = malloc(sizeof(*function) + bytes);
+        function = allocate_managed(sizeof(*function) + bytes, MANAGED_CLOSURE);
         if (!function) fail("out of memory");
 #ifdef NORN_RC_DEBUG
-        ++live_closures;
+
 #endif
     }
     uint64_t *captures = (uint64_t *)(function + 1);
     if (count) memcpy(captures, source, bytes);
     *function = (struct Function){.arity = arity, .captures = captures, .capture_count = count,
                                   .references = constant ? 0 : 1,
-                                  .code = code, .signature = signature};
+                                  .code = code, .signature = signature,
+                                  .as_sexp = {.tag = FN, .as.function = function}};
     return function;
 }
 
@@ -586,53 +791,62 @@ static void queue_dead_closure(struct Function **pending, struct Function *funct
 }
 
 void nr_closure_release(struct Function *function) {
-    struct Function *pending = NULL;
-    queue_dead_closure(&pending, function);
-    while (pending) {
-        struct Function *dead = pending;
-        pending = dead->pending;
-        for (size_t i = 0; i < dead->capture_count; ++i) {
-            uint64_t word = dead->captures[i * 2];
-            switch (dead->captures[i * 2 + 1]) {
-            case CAPTURE_SEXP: nr_sexp_release((Value *)(uintptr_t)word); break;
-            case CAPTURE_LIST: nr_word_list_release((struct WordPair *)(uintptr_t)word); break;
-            case CAPTURE_FUNCTION: queue_dead_closure(&pending, (struct Function *)(uintptr_t)word); break;
-            case CAPTURE_STRING: nr_release_string((const char *)(uintptr_t)word); break;
-            case CAPTURE_CELL: nr_word_cell_release((WordCell *)(uintptr_t)word); break;
-            }
+    queue_dead_closure(&pending_closures, function);
+    drain_reference_queue();
+}
+
+static void destroy_closure(struct Function *dead) {
+    for (size_t i = 0; i < dead->capture_count; ++i) {
+        uint64_t word = dead->captures[i * 2];
+        switch (dead->captures[i * 2 + 1]) {
+        case CAPTURE_SEXP: nr_sexp_release((Value *)(uintptr_t)word); break;
+        case CAPTURE_LIST: nr_word_list_release((struct WordPair *)(uintptr_t)word); break;
+        case CAPTURE_FUNCTION: queue_dead_closure(&pending_closures, (struct Function *)(uintptr_t)word); break;
+        case CAPTURE_STRING: nr_release_string((const char *)(uintptr_t)word); break;
+        case CAPTURE_CELL: nr_word_cell_release((WordCell *)(uintptr_t)word); break;
+        case CAPTURE_MIXED_LIST: nr_mixed_list_release((struct Pair *)(uintptr_t)word); break;
         }
-#ifdef NORN_RC_DEBUG
-        --live_closures;
-#endif
-        free(dead);
     }
+#ifdef NORN_RC_DEBUG
+
+#endif
+    free_managed(dead);
+}
+
+static void drain_reference_queue(void) {
+    static int draining;
+    if (draining) return;
+    draining = 1;
+    while (pending_pairs || pending_lists || pending_closures) {
+        if (pending_pairs) {
+            struct Pair *dead = pending_pairs;
+            pending_pairs = dead->next;
+            release_value(dead->first);
+            release_value(dead->rest);
+#ifdef NORN_RC_DEBUG
+
+#endif
+            free_managed(dead);
+        } else if (pending_lists) {
+            struct WordPair *dead = pending_lists;
+            pending_lists = dead->pending;
+            destroy_word_pair(dead);
+        } else {
+            struct Function *dead = pending_closures;
+            pending_closures = dead->pending;
+            destroy_closure(dead);
+        }
+    }
+    draining = 0;
 }
 
 const uint64_t *nr_closure_captures(struct Function *function) {
     return function->captures;
 }
 
-typedef struct ClosureRoot ClosureRoot;
-struct ClosureRoot { struct Function *function; ClosureRoot *next; };
-static ClosureRoot *boxed_closures;
+Value *nr_box_function(struct Function *function) { return &function->as_sexp; }
 
-Value *nr_box_function(struct Function *function) {
-    if (function && function->references) {
-        ClosureRoot *root = malloc(sizeof(*root));
-        if (!root) fail("out of memory");
-        *root = (ClosureRoot){function, boxed_closures};
-        boxed_closures = root;
-    }
-    return box((Value){.tag = FN, .as.function = function});
-}
-
-static void release_boxed_closures(void) {
-    while (boxed_closures) {
-        ClosureRoot *root = boxed_closures;
-        boxed_closures = root->next;
-        nr_closure_release(root->function);
-        free(root);
-    }
+static void check_closures(void) {
 #ifdef NORN_RC_DEBUG
     if (live_closures) {
         fprintf(stderr, "norn: %zu live closures at exit\n", live_closures);
@@ -683,14 +897,31 @@ struct Function *nr_check_function(Value *value, const char *type) {
 }
 
 /* LLVM calls each known C primitive through a fixed C prototype. */
+static Value *native_primitive(Primitive primitive, const Value *arguments) {
+    if (primitive == prim_read) return nr_read_sexp();
+    if (primitive == prim_install_macros) {
+        finish_building_values(&installed_builder);
+        release_value(installed_forms);
+        installed_forms = arguments[0];
+        retain_value(installed_forms);
+        building_values = &installed_builder;
+        Value result = primitive(arguments);
+        building_values = installed_builder.previous;
+        return box(result);
+    }
+    ValueBuilder builder;
+    start_building_values(&builder);
+    Value *result = box(primitive(arguments));
+    finish_building_values(&builder);
+    return result;
+}
 #define PRIMITIVE_ABI_0(id) \
-    Value *nr_primitive_##id(void) { return prim_##id == prim_read ? nr_read_sexp() : box(prim_##id(NULL)); }
+    Value *nr_primitive_##id(void) { return native_primitive(prim_##id, NULL); }
 #define PRIMITIVE_ABI_1(id) \
-    Value *nr_primitive_##id(Value *a) { return box(prim_##id((Value[]){sexp_value(a)})); }
+    Value *nr_primitive_##id(Value *a) { return native_primitive(prim_##id, (Value[]){sexp_value(a)}); }
 #define PRIMITIVE_ABI_2(id) \
     Value *nr_primitive_##id(Value *a, Value *b) { \
-        if (prim_##id == prim_cons) return nr_cons(a, b); \
-        return box(prim_##id((Value[]){sexp_value(a), sexp_value(b)})); \
+        return native_primitive(prim_##id, (Value[]){sexp_value(a), sexp_value(b)}); \
     }
 #define PRIMITIVE_ABI(text, id, count, a, b, result) PRIMITIVE_ABI_##count(id)
 NORN_PRIMITIVES_PRIMARY(PRIMITIVE_ABI)
@@ -734,6 +965,7 @@ static const char *object_temp;
 static void remove_temps(void) {
     if (ir_temp) unlink(ir_temp);
     if (object_temp) unlink(object_temp);
+    ir_temp = object_temp = NULL;
 }
 
 int main(int argc, char **argv) {
@@ -782,7 +1014,6 @@ int main(int argc, char **argv) {
     int result = compile_ir(ir, temporary);
     if (!result && rename(temporary, output) != 0) { perror(output); result = 1; }
     remove_temps();
-    ir_temp = object_temp = NULL;
     release_managed_storage();
     release_arena();
     return result;

@@ -49,7 +49,7 @@ static inline _Noreturn void macro_fail(Value form, const char *message, const c
     size_t line = form_line(form);
     fprintf(stderr, "%s:%zu: %s\nhelp: %s\n", source_filename,
             line ? line : (source_line ? source_line : 1), message, hint);
-    exit(1);
+    NORN_EXIT(1);
 }
 static inline const char *eval_name(Value name) {
     if (name.tag != SYM || word(name, "t"))
@@ -267,7 +267,7 @@ static inline Value *eval_variable(Value name, EvalBinding *env, MacroContext *c
             fprintf(stderr, "%s:%zu: captured mutable macro binding %s has type sexp\n",
                     source_filename, line ? line : (source_line ? source_line : 1), text);
             fputs("help: pass the changing value explicitly\n", stderr);
-            exit(1);
+            NORN_EXIT(1);
         }
         return &env->value;
     }
