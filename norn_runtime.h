@@ -122,12 +122,18 @@ static inline Value cons(Value first, Value rest) {
     p->rest = rest;
     return (Value){.tag = PAIR, .as.pair = p};
 }
-enum { COMPACT_PAIR_BIT = 2 };
+enum { COMPACT_PAIR_BIT = 2, SOURCE_NODE_BIT = 4 };
 static inline int is_compact_pair(const struct Pair *pair) {
     return ((uintptr_t)pair & COMPACT_PAIR_BIT) != 0;
 }
+static inline int is_source_node(const struct Pair *pair) {
+    return ((uintptr_t)pair & SOURCE_NODE_BIT) != 0;
+}
+static Value source_node_first(struct Pair *pair);
+static Value source_node_rest(struct Pair *pair);
+static Value prim_program_tree(const Value *args);
 static inline struct Pair *pair_identity(struct Pair *pair) {
-    if (!is_compact_pair(pair) && pair->as_sexp.integer_owner)
+    if (!is_compact_pair(pair) && !is_source_node(pair) && pair->as_sexp.integer_owner)
         return pair->as_sexp.integer_owner;
     return pair;
 }
@@ -136,11 +142,13 @@ static Value compact_rest(struct Pair *pair);
 static inline Value first(Value v) {
     if (v.tag != PAIR) fail("first expects a nonempty list");
     struct Pair *pair = pair_identity(v.as.pair);
+    if (is_source_node(pair)) return source_node_first(pair);
     return is_compact_pair(pair) ? compact_first(pair) : pair->first;
 }
 static inline Value rest(Value v) {
     if (v.tag != PAIR) fail("rest expects a nonempty list");
     struct Pair *pair = pair_identity(v.as.pair);
+    if (is_source_node(pair)) return source_node_rest(pair);
     return is_compact_pair(pair) ? compact_rest(pair) : pair->rest;
 }
 static inline int64_t number(Value v) {
@@ -784,6 +792,7 @@ static inline Value lookup_builtin(const char *name);
  X("error", error, 1, SYM, ANY, ANY) X("clone", clone, 1, ANY, ANY, ANY) \
  X("source-context", source_context, 1, ANY, ANY, NIL) \
  X("native-source-p", native_source_p, 0, ANY, ANY, BOOL) \
+ X("%program-tree", program_tree, 1, ANY, ANY, LIST) \
  X("join-names", join_names, 2, SYM, SYM, SYM) \
  X("emit-ir-fragments", emit_ir_fragments, 1, ANY, ANY, NIL) \
  X("emit-llvm-string", emit_llvm_string, 1, ANY, ANY, NIL) \

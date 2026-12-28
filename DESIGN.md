@@ -225,3 +225,15 @@ position of each clause body.
 The C seed reader uses list descriptors for compiler frame slots.
 The compiler it produces, and subsequent native generations, compile
 the frame-slot structs and union through the ordinary native path.
+
+## Compiler source tree
+
+The reader and macro interpreter exchange ordinary `sexp` values.
+After expansion, the compiler lowers list syntax to internal tree
+nodes. Each node carries a source location, a word-sized discriminated
+child, and a typed sibling link. Nested forms use tree children;
+integer and symbol children have their own representations. The
+compiler's existing list operations can read this tree through a
+view. They do not reconstruct the mixed lists. Subsequent rewrites
+can share existing tree nodes. The tree owns its links and releases
+them through the iterative reference-count work queue.

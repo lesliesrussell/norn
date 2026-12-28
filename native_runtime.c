@@ -18,7 +18,7 @@ static void remove_temps(void);
    by exiting the process. Production gives malloc the payload size. */
 enum ManagedKind {
     MANAGED_INTEGER, MANAGED_STRING, MANAGED_MIXED_PAIR, MANAGED_TYPED_PAIR,
-    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_ARRAY, MANAGED_RECORD, MANAGED_KIND_COUNT
+    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_ARRAY, MANAGED_RECORD, MANAGED_SOURCE_NODE, MANAGED_KIND_COUNT
 };
 #ifdef NORN_RC_DEBUG
 static size_t live_objects[MANAGED_KIND_COUNT];
@@ -169,6 +169,7 @@ typedef struct ValueBuilder ValueBuilder;
 struct ValueBuilder {
     ValueBuilder *previous;
     struct Pair *pairs;
+    struct SourceBuildOwner *source_roots;
     StringBox *strings;
     EvalBinding *bindings;
     struct Function *functions;
@@ -383,6 +384,57 @@ void nr_record_release(NativeRecord *record) {
 }
 Value *nr_box_record(NativeRecord *record) { return &record->as_sexp; }
 
+/* Compiler AST. List primitives expose a borrowed view over these nodes,
+   while macros continue to build and inspect ordinary mixed lists. */
+typedef struct SourceNode SourceNode;
+typedef enum { SOURCE_INTEGER, SOURCE_SYMBOL, SOURCE_FORM, SOURCE_DATUM } SourceKind;
+struct SourceNode {
+    Value view;
+    size_t references;
+    SourceKind kind;
+    union {
+        int64_t integer;
+        const char *symbol;
+        SourceNode *form;
+        Value *datum;
+    } child;
+    SourceNode *sibling, *pending;
+};
+typedef struct SourceBuildOwner {
+    SourceNode *root;
+    struct SourceBuildOwner *next;
+} SourceBuildOwner;
+static SourceNode *pending_sources;
+static Value sexp_value(Value *word);
+
+static SourceNode *source_node(struct Pair *pair) {
+    return (SourceNode *)((uintptr_t)pair & ~(uintptr_t)SOURCE_NODE_BIT);
+}
+static void retain_source_node(SourceNode *node) {
+    if (node->references == SIZE_MAX) fail("source tree reference count overflow");
+    ++node->references;
+}
+static void queue_source_node(SourceNode *node) {
+    if (node && --node->references == 0) {
+        node->pending = pending_sources;
+        pending_sources = node;
+    }
+}
+static Value source_node_first(struct Pair *pair) {
+    SourceNode *node = source_node(pair);
+    switch (node->kind) {
+    case SOURCE_INTEGER: return integer(node->child.integer);
+    case SOURCE_SYMBOL: return symbol(node->child.symbol);
+    case SOURCE_FORM: return node->child.form->view;
+    case SOURCE_DATUM: return sexp_value(node->child.datum);
+    }
+    fail("invalid compiler source node");
+}
+static Value source_node_rest(struct Pair *pair) {
+    SourceNode *sibling = source_node(pair)->sibling;
+    return sibling ? sibling->view : nil();
+}
+
 static void retain_value(Value value) {
     switch (value.tag) {
     case INT:
@@ -390,6 +442,10 @@ static void retain_value(Value value) {
         break;
     case STR: nr_retain_string(value.as.string); break;
     case PAIR:
+        if (is_source_node(value.as.pair)) {
+            retain_source_node(source_node(value.as.pair));
+            break;
+        }
         if (is_compact_pair(value.as.pair)) {
             nr_word_list_retain(compact_cell(value.as.pair));
             break;
@@ -414,6 +470,11 @@ static void release_value(Value value) {
     case STR: nr_release_string(value.as.string); break;
     case PAIR: {
         struct Pair *pair = value.as.pair;
+        if (is_source_node(pair)) {
+            queue_source_node(source_node(pair));
+            if (pending_sources) drain_reference_queue();
+            break;
+        }
         if (is_compact_pair(pair)) {
             nr_word_list_release(compact_cell(pair));
             break;
@@ -523,6 +584,13 @@ static void finish_building_values(ValueBuilder *builder) {
         builder->pairs = pair->next;
         release_value(pair->as_sexp);
     }
+    while (builder->source_roots) {
+        SourceBuildOwner *owner = builder->source_roots;
+        builder->source_roots = owner->next;
+        queue_source_node(owner->root);
+        free_managed(owner);
+    }
+    if (pending_sources) drain_reference_queue();
     while (builder->bindings) {
         EvalBinding *binding = builder->bindings;
         builder->bindings = binding->temporary_next;
@@ -580,6 +648,12 @@ static Value *box(Value value) {
         return value.integer_owner;
     }
     if (value.tag != PAIR && value.integer_owner) return value.integer_owner;
+    if (value.tag == PAIR && is_source_node(value.as.pair)) {
+        SourceNode *node = source_node(value.as.pair);
+        retain_source_node(node);
+        if (value.source_line) node->view.source_line = value.source_line;
+        return &node->view;
+    }
     if (value.tag == PAIR && is_compact_pair(value.as.pair)) {
         retain_value(value);
         if (!value.source_line) return typed_list_word(compact_cell(value.as.pair));
@@ -621,6 +695,55 @@ static Value *box(Value value) {
     case STR: return constant_string_value(value.as.string);
     default: fail("invalid native value");
     }
+}
+
+static SourceNode *lower_source_node(Value form) {
+    SourceNode *root = NULL, **link = &root;
+    while (form.tag == PAIR || form.tag == TYPED_LIST) {
+        if (form.tag == PAIR && is_source_node(form.as.pair)) {
+            *link = source_node(form.as.pair);
+            retain_source_node(*link);
+            break;
+        }
+        SourceNode *node = allocate_managed(sizeof(*node), MANAGED_SOURCE_NODE);
+        *node = (SourceNode){
+            .view = {.tag = PAIR, .as.pair = (struct Pair *)((uintptr_t)node | SOURCE_NODE_BIT),
+                     .source_line = form.source_line},
+            .references = 1
+        };
+        Value head = prim_car(&form);
+        if (head.tag == INT && head.as.integer >= inline_integer_min && head.as.integer <= inline_integer_max) {
+            node->kind = SOURCE_INTEGER;
+            node->child.integer = head.as.integer;
+        } else if (head.tag == SYM) {
+            node->kind = SOURCE_SYMBOL;
+            node->child.symbol = head.as.symbol;
+        } else if (head.tag == PAIR || head.tag == TYPED_LIST) {
+            node->kind = SOURCE_FORM;
+            node->child.form = lower_source_node(head);
+        } else {
+            node->kind = SOURCE_DATUM;
+            node->child.datum = box(head);
+        }
+        *link = node;
+        link = &node->sibling;
+        form = prim_cdr(&form);
+    }
+    if (form.tag != NIL && form.tag != PAIR) fail("expected a proper compiler source tree");
+    return root;
+}
+static Value prim_program_tree(const Value *args) {
+    register_managed_cleanup();
+    SourceNode *root = lower_source_node(args[0]);
+    Value result = root ? root->view : nil();
+    /* The normal primitive wrapper boxes the result, acquiring its owner.
+       Keep the initial owner on its builder until boxing has completed. */
+    if (root) {
+        SourceBuildOwner *owner = allocate_managed(sizeof(*owner), MANAGED_SOURCE_NODE);
+        *owner = (SourceBuildOwner){root, building_values->source_roots};
+        building_values->source_roots = owner;
+    }
+    return result;
 }
 
 void nr_sexp_retain(Value *word) { retain_value(sexp_value(word)); }
@@ -699,6 +822,7 @@ struct Pair *nr_take_list(Value *value) { return list_view(sexp_value(value)); }
 Value *nr_box_list(struct Pair *list) {
     Value value = list_as_sexp(list);
     if (value.tag == PAIR) {
+        if (is_source_node(value.as.pair)) return &source_node(value.as.pair)->view;
         if (is_compact_pair(value.as.pair)) return typed_list_word(compact_cell(value.as.pair));
         return &value.as.pair->as_sexp;
     }
@@ -837,6 +961,15 @@ struct Pair *nr_take_mixed_cdr(struct Pair *list) {
     if (value.tag == TYPED_LIST) {
         struct WordPair *tail = nr_take_word_cdr(value.as.typed_list);
         return tail ? list_view(typed_list(tail, word_pair_type(tail))) : NULL;
+    }
+    if (is_source_node(list)) {
+        SourceNode *node = source_node(list);
+        SourceNode *tail = node->sibling;
+        if (node->references == 1) node->sibling = NULL;
+        else if (tail) retain_source_node(tail);
+        queue_source_node(node);
+        if (pending_sources) drain_reference_queue();
+        return tail ? tail->view.as.pair : NULL;
     }
     if (is_compact_pair(list)) {
         struct WordPair *cell = compact_cell(list);
@@ -1073,6 +1206,10 @@ static void release_managed_storage(void) {
     clear_atom_table(symbol_table);
     clear_atom_table(string_literals);
 #ifdef NORN_RC_DEBUG
+    if (live_objects[MANAGED_SOURCE_NODE]) {
+        fprintf(stderr, "norn: %zu live source nodes at exit\n", live_objects[MANAGED_SOURCE_NODE]);
+        abort();
+    }
     if (live_objects[MANAGED_RECORD]) {
         fprintf(stderr, "norn: %zu live records at exit\n", live_objects[MANAGED_RECORD]);
         abort();
@@ -1283,7 +1420,7 @@ static void drain_reference_queue(void) {
     static int draining;
     if (draining) return;
     draining = 1;
-    while (pending_pairs || pending_lists || pending_closures || pending_records) {
+    while (pending_pairs || pending_lists || pending_closures || pending_records || pending_sources) {
         if (pending_pairs) {
             struct Pair *dead = pending_pairs;
             pending_pairs = dead->next;
@@ -1302,6 +1439,13 @@ static void drain_reference_queue(void) {
             struct WordPair *dead = pending_lists;
             pending_lists = (struct WordPair *)(uintptr_t)(dead->metadata & ~(uint64_t)7);
             destroy_word_pair(dead);
+        } else if (pending_sources) {
+            SourceNode *dead = pending_sources;
+            pending_sources = dead->pending;
+            queue_source_node(dead->sibling);
+            if (dead->kind == SOURCE_FORM) queue_source_node(dead->child.form);
+            else if (dead->kind == SOURCE_DATUM) nr_sexp_release(dead->child.datum);
+            free_managed(dead);
         } else if (pending_records) {
             NativeRecord *dead = pending_records;
             pending_records = dead->pending;
