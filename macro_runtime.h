@@ -6,12 +6,23 @@
 typedef struct EvalBinding EvalBinding;
 typedef struct EvalDefinition EvalDefinition;
 typedef struct MacroContext MacroContext;
+#ifdef NORN_NATIVE_RUNTIME
+typedef struct EvalFlags {
+    size_t references;
+    int captured, assigned;
+} EvalFlags;
+#endif
 
 struct EvalBinding {
     const char *name;
     Value value;
     EvalBinding *next;
+#ifdef NORN_NATIVE_RUNTIME
+    EvalBinding *temporary_next;
+    EvalFlags *flags;
+#else
     int captured, assigned;
+#endif
 };
 struct EvalDefinition {
     const char *name;
@@ -31,6 +42,44 @@ struct EvalFunction {
     EvalBinding *env;
     MacroContext *context;
 };
+
+#ifdef NORN_NATIVE_RUNTIME
+static void *allocate_macro_data(size_t size);
+static void free_macro_data(void *ptr);
+static void retain_value(Value value);
+static void release_value(Value value);
+static Value native_macro_closure(Value args, EvalBinding *env, MacroContext *context);
+static EvalBinding *native_macro_binding(EvalBinding *env, const char *name, Value value);
+#else
+#define allocate_macro_data allocate
+#endif
+
+static inline void set_definition_value(EvalDefinition *definition, Value value) {
+#ifdef NORN_NATIVE_RUNTIME
+    retain_value(value);
+    release_value(definition->value);
+#endif
+    definition->value = value;
+}
+
+static inline void destroy_macro_context(MacroContext *context) {
+#ifdef NORN_NATIVE_RUNTIME
+    if (!context) return;
+    EvalDefinition *tables[] = {context->macros, context->functions, context->variables};
+    for (size_t i = 0; i < sizeof(tables) / sizeof(*tables); ++i) {
+        for (EvalDefinition *definition = tables[i]; definition;) {
+            EvalDefinition *next = definition->next;
+            release_value(definition->form);
+            release_value(definition->value);
+            free_macro_data(definition);
+            definition = next;
+        }
+    }
+    free_macro_data(context);
+#else
+    (void)context;
+#endif
+}
 
 static MacroContext *active_macros, *installed_macros;
 static unsigned long runtime_gensyms;
@@ -129,26 +178,34 @@ static inline EvalDefinition *define_eval(EvalDefinition **table, Value form) {
     const char *name = eval_name(first(rest(form)));
     EvalDefinition *definition = find_definition(*table, name);
     if (!definition) {
-        definition = allocate(sizeof(*definition));
+        definition = allocate_macro_data(sizeof(*definition));
         *definition = (EvalDefinition){.name = name, .next = *table};
         *table = definition;
     }
+#ifdef NORN_NATIVE_RUNTIME
+    retain_value(form);
+    release_value(definition->form);
+#endif
     definition->form = form;
-    definition->value = (Value){.tag = UNSET};
+    set_definition_value(definition, (Value){.tag = UNSET});
     return definition;
 }
 static inline Value eval_closure(Value args, EvalBinding *env, MacroContext *context) {
     if (args.tag != PAIR || (first(args).tag != NIL && first(args).tag != PAIR))
         macro_fail(args, "expected a parameter list", "use a list of parameter names");
+#ifdef NORN_NATIVE_RUNTIME
+    return native_macro_closure(args, env, context);
+#else
     struct EvalFunction *code = allocate(sizeof(*code));
     *code = (struct EvalFunction){first(args), rest(args), env, context};
     struct Function *function = allocate(sizeof(*function));
     *function = (struct Function){.interpreted = code};
     return (Value){.tag = FN, .as.function = function};
+#endif
 }
 static inline void register_macro(MacroContext *context, Value form) {
     EvalDefinition *definition = define_eval(&context->macros, form);
-    definition->value = eval_closure(rest(rest(form)), NULL, context);
+    set_definition_value(definition, eval_closure(rest(rest(form)), NULL, context));
 }
 static inline void index_eval_functions(MacroContext *context, Value forms) {
     for (; forms.tag == PAIR; forms = rest(forms)) {
@@ -165,7 +222,7 @@ static inline void index_eval_functions(MacroContext *context, Value forms) {
     }
 }
 static inline MacroContext *macro_context(int compiling) {
-    MacroContext *context = allocate(sizeof(*context));
+    MacroContext *context = allocate_macro_data(sizeof(*context));
     *context = (MacroContext){.compiling = compiling};
     FILE *file = fmemopen(norn_core_macros, sizeof(norn_core_macros) - 1, "r");
     if (!file) fail("cannot read built-in macro source");
@@ -180,9 +237,13 @@ static inline MacroContext *macro_context(int compiling) {
     return context;
 }
 static inline EvalBinding *bind_eval(EvalBinding *env, Value name, Value value) {
+#ifdef NORN_NATIVE_RUNTIME
+    return native_macro_binding(env, eval_name(name), value);
+#else
     EvalBinding *binding = allocate(sizeof(*binding));
     *binding = (EvalBinding){.name = eval_name(name), .value = value, .next = env};
     return binding;
+#endif
 }
 static Value eval_form(Value form, EvalBinding *env, MacroContext *context);
 static Value macroexpand_in(Value form, MacroContext *context);
@@ -251,18 +312,26 @@ static inline Value eval_function(Value name, EvalBinding *env, MacroContext *co
         return primitive;
     }
     if (definition->value.tag == UNSET)
-        definition->value = eval_closure(rest(rest(definition->form)), NULL, context);
+        set_definition_value(definition, eval_closure(rest(rest(definition->form)), NULL, context));
     return definition->value;
 }
-static inline Value *eval_variable(Value name, EvalBinding *env, MacroContext *context, int reading) {
+static inline Value *eval_variable(Value name, EvalBinding *env, MacroContext *context,
+                                   int reading, EvalDefinition **global) {
     const char *text = eval_name(name);
     int captured = 0;
     for (; env; env = env->next) {
         if (env == context->enclosing_env) captured = 1;
         if (strcmp(text, env->name) != 0) continue;
+#ifdef NORN_NATIVE_RUNTIME
+        env->flags->captured |= captured;
+        env->flags->assigned |= !reading;
+        int invalid = env->flags->captured && env->flags->assigned;
+#else
         env->captured |= captured;
         env->assigned |= !reading;
-        if (env->captured && env->assigned) {
+        int invalid = env->captured && env->assigned;
+#endif
+        if (invalid) {
             size_t line = form_line(name);
             fprintf(stderr, "%s:%zu: captured mutable macro binding %s has type sexp\n",
                     source_filename, line ? line : (source_line ? source_line : 1), text);
@@ -280,9 +349,10 @@ static inline Value *eval_variable(Value name, EvalBinding *env, MacroContext *c
         if (rest(rest(definition->form)).tag != PAIR)
             macro_fail(name, "uninitialized macro variable", "give the variable an initializer");
         definition->loading = 1;
-        definition->value = eval_form(first(rest(rest(definition->form))), NULL, context);
+        set_definition_value(definition, eval_form(first(rest(rest(definition->form))), NULL, context));
         definition->loading = 0;
     }
+    if (global) *global = definition;
     return &definition->value;
 }
 static inline Value eval_args(Value args, EvalBinding *env, MacroContext *context) {
@@ -296,7 +366,7 @@ static inline Value eval_args(Value args, EvalBinding *env, MacroContext *contex
 }
 static Value eval_step(Value form, EvalBinding *env, MacroContext *context) {
     if (form.tag == SYM)
-        return word(form, "t") ? form : *eval_variable(form, env, context, 1);
+        return word(form, "t") ? form : *eval_variable(form, env, context, 1, NULL);
     if (form.tag != PAIR) return form;
     Value expanded = macroexpand_in(form, context);
     if (expanded.tag != PAIR) return eval_form(expanded, env, context);
@@ -336,8 +406,17 @@ static Value eval_step(Value form, EvalBinding *env, MacroContext *context) {
         for (; args.tag == PAIR; args = rest(rest(args))) {
             if (rest(args).tag != PAIR)
                 macro_fail(expanded, "missing assignment value", "supply a name and value");
-            Value *target = eval_variable(first(args), env, context, 0);
-            result = *target = eval_form(first(rest(args)), env, context);
+            EvalDefinition *global = NULL;
+            Value *target = eval_variable(first(args), env, context, 0, &global);
+            result = eval_form(first(rest(args)), env, context);
+            if (global) set_definition_value(global, result);
+            else {
+#ifdef NORN_NATIVE_RUNTIME
+                retain_value(result);
+                release_value(*target);
+#endif
+                *target = result;
+            }
         }
         return result;
     }
@@ -483,10 +562,12 @@ static inline Value expand_program(Value forms) {
         }
     }
     if (install) result = cons(list2(symbol("install-macros"), quotation(declarations)), result);
+    destroy_macro_context(context);
     return result;
 }
 static inline Value prim_expand_program(const Value *a) { return expand_program(a[0]); }
 static inline Value prim_install_macros(const Value *a) {
+    destroy_macro_context(installed_macros);
     installed_macros = macro_context(0);
     index_eval_functions(installed_macros, a[0]);
     for (Value forms = a[0]; forms.tag == PAIR; forms = rest(forms))

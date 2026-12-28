@@ -19,7 +19,7 @@ static void remove_temps(void);
    allocations available for process teardown, independently of RC. */
 enum ManagedKind {
     MANAGED_INTEGER, MANAGED_STRING, MANAGED_MIXED_PAIR, MANAGED_TYPED_PAIR,
-    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_KIND_COUNT
+    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_KIND_COUNT
 };
 #ifdef NORN_RC_DEBUG
 static size_t live_objects[MANAGED_KIND_COUNT];
@@ -70,6 +70,14 @@ static void free_managed(void *allocation) {
     free(entry);
 }
 
+/* Keep the layout of compiler-emitted quoted values in sync with LLVM. */
+_Static_assert(sizeof(Value) == 32 && offsetof(Value, as) == 8 &&
+               offsetof(Value, integer_owner) == 24, "LLVM literal value layout");
+_Static_assert(sizeof(struct Pair) == 112 && offsetof(struct Pair, as_sexp) == 80,
+               "LLVM literal pair layout");
+_Static_assert(sizeof(struct Function) == 128 && offsetof(struct Function, as_sexp) == 88,
+               "LLVM static function layout");
+
 static Value static_nil = {.tag = NIL};
 static Value static_true = {.tag = SYM, .as.symbol = "t"};
 
@@ -103,10 +111,10 @@ struct ValueBuilder {
     ValueBuilder *previous;
     struct Pair *pairs;
     StringBox *strings;
+    EvalBinding *bindings;
+    struct Function *functions;
 };
 static ValueBuilder *building_values;
-static ValueBuilder installed_builder;
-static Value installed_forms;
 static struct Pair *pending_pairs;
 static struct WordPair *pending_lists;
 static struct Function *pending_closures;
@@ -324,6 +332,57 @@ static void release_value(Value value) {
     }
 }
 
+static void *allocate_macro_data(size_t size) {
+    register_managed_cleanup();
+    return allocate_managed(size, MANAGED_MACRO_DATA);
+}
+static void free_macro_data(void *ptr) { free_managed(ptr); }
+
+static EvalBinding *native_macro_binding(EvalBinding *env, const char *name, Value value) {
+    EvalBinding *binding = allocate_macro_data(sizeof(*binding));
+    EvalFlags *flags = allocate_macro_data(sizeof(*flags));
+    *flags = (EvalFlags){.references = 1};
+    retain_value(value);
+    *binding = (EvalBinding){.name = name, .value = value, .next = env,
+                             .temporary_next = building_values->bindings, .flags = flags};
+    building_values->bindings = binding;
+    return binding;
+}
+
+static void release_macro_binding(EvalBinding *binding) {
+    release_value(binding->value);
+    if (--binding->flags->references == 0) free_macro_data(binding->flags);
+    free_macro_data(binding);
+}
+
+static Value native_macro_closure(Value args, EvalBinding *env, MacroContext *context) {
+    register_managed_cleanup();
+    struct Function *function = allocate_managed(sizeof(*function) + sizeof(struct EvalFunction),
+                                                 MANAGED_CLOSURE);
+    struct EvalFunction *code = (struct EvalFunction *)(function + 1);
+    *code = (struct EvalFunction){.params = first(args), .body = rest(args), .context = context};
+    retain_value(code->params);
+    retain_value(code->body);
+
+    /* The macro interpreter deals in sexp, so a captured binding may never
+       change. Snapshot its references and share the mutation flags. */
+    EvalBinding **tail = &code->env;
+    for (; env; env = env->next) {
+        EvalBinding *capture = allocate_macro_data(sizeof(*capture));
+        retain_value(env->value);
+        if (env->flags->references == SIZE_MAX) fail("macro capture count overflow");
+        ++env->flags->references;
+        *capture = (EvalBinding){.name = env->name, .value = env->value, .flags = env->flags};
+        *tail = capture;
+        tail = &capture->next;
+    }
+    *function = (struct Function){.references = 1, .interpreted = code,
+                                  .as_sexp = {.tag = FN, .as.function = function},
+                                  .build_next = building_values->functions};
+    building_values->functions = function;
+    return function->as_sexp;
+}
+
 static void finish_building_values(ValueBuilder *builder) {
     building_values = builder->previous;
     for (struct Pair *pair = builder->pairs; pair; pair = pair->next) {
@@ -338,6 +397,16 @@ static void finish_building_values(ValueBuilder *builder) {
         struct Pair *pair = builder->pairs;
         builder->pairs = pair->next;
         release_value(pair->as_sexp);
+    }
+    while (builder->bindings) {
+        EvalBinding *binding = builder->bindings;
+        builder->bindings = binding->temporary_next;
+        release_macro_binding(binding);
+    }
+    while (builder->functions) {
+        struct Function *function = builder->functions;
+        builder->functions = function->build_next;
+        nr_closure_release(function);
     }
     while (builder->strings) {
         StringBox *box = builder->strings;
@@ -368,16 +437,18 @@ static Value *box(Value value) {
         nr_integer_box_retain(value.integer_owner);
         return value.integer_owner;
     }
-    if (value.tag == PAIR && value.as.pair->references) {
+    if (value.integer_owner) return value.integer_owner;
+    if (value.tag == PAIR && value.as.pair->as_sexp.tag == PAIR) {
         retain_value(value);
-        if (value.source_line) value.as.pair->as_sexp.source_line = value.source_line;
+        if (value.source_line && value.as.pair->references)
+            value.as.pair->as_sexp.source_line = value.source_line;
         return &value.as.pair->as_sexp;
     }
     if (value.tag == TYPED_LIST) {
         retain_value(value);
         return &value.as.typed_list->as_sexp;
     }
-    if (value.tag == FN && value.as.function->code) {
+    if (value.tag == FN && (value.as.function->code || value.as.function->interpreted)) {
         retain_value(value);
         return &value.as.function->as_sexp;
     }
@@ -621,14 +692,20 @@ static void release_managed_storage(void) {
         free(root);
     }
     while (building_values) finish_building_values(building_values);
-    finish_building_values(&installed_builder);
-    release_value(installed_forms);
-    installed_forms = nil();
+    destroy_macro_context(installed_macros);
+    installed_macros = NULL;
     check_closures();
     check_lists();
     release_integer_storage();
     check_strings();
     check_word_cells();
+#ifdef NORN_RC_DEBUG
+    if (live_objects[MANAGED_MACRO_DATA]) {
+        fprintf(stderr, "norn: %zu live macro metadata objects at exit\n",
+                live_objects[MANAGED_MACRO_DATA]);
+        abort();
+    }
+#endif
 }
 
 static _Noreturn void norn_exit(int status) {
@@ -641,8 +718,7 @@ static _Noreturn void norn_exit(int status) {
         free(root);
     }
     building_values = NULL;
-    installed_builder = (ValueBuilder){0};
-    installed_forms = nil();
+    installed_macros = NULL;
     integer_boxes = NULL;
     string_boxes = NULL;
 #ifndef NORN_RC_DEBUG
@@ -754,25 +830,16 @@ enum CaptureKind {
 
 
 struct Function *nr_word_closure(size_t arity, const char *signature, NativeCode code,
-                                size_t count, const uint64_t *source, int constant) {
+                                size_t count, const uint64_t *source) {
     if (count > (SIZE_MAX - sizeof(struct Function)) / (2 * sizeof(*source)))
         fail("too many captures");
     size_t bytes = count * 2 * sizeof(*source);
-    struct Function *function;
-    if (constant) {
-        function = allocate(sizeof(*function) + bytes);
-    } else {
-        register_managed_cleanup();
-        function = allocate_managed(sizeof(*function) + bytes, MANAGED_CLOSURE);
-        if (!function) fail("out of memory");
-#ifdef NORN_RC_DEBUG
-
-#endif
-    }
+    register_managed_cleanup();
+    struct Function *function = allocate_managed(sizeof(*function) + bytes, MANAGED_CLOSURE);
     uint64_t *captures = (uint64_t *)(function + 1);
     if (count) memcpy(captures, source, bytes);
     *function = (struct Function){.arity = arity, .captures = captures, .capture_count = count,
-                                  .references = constant ? 0 : 1,
+                                  .references = 1,
                                   .code = code, .signature = signature,
                                   .as_sexp = {.tag = FN, .as.function = function}};
     return function;
@@ -796,6 +863,16 @@ void nr_closure_release(struct Function *function) {
 }
 
 static void destroy_closure(struct Function *dead) {
+    if (dead->interpreted) {
+        struct EvalFunction *code = dead->interpreted;
+        release_value(code->params);
+        release_value(code->body);
+        while (code->env) {
+            EvalBinding *binding = code->env;
+            code->env = binding->next;
+            release_macro_binding(binding);
+        }
+    }
     for (size_t i = 0; i < dead->capture_count; ++i) {
         uint64_t word = dead->captures[i * 2];
         switch (dead->captures[i * 2 + 1]) {
@@ -899,16 +976,6 @@ struct Function *nr_check_function(Value *value, const char *type) {
 /* LLVM calls each known C primitive through a fixed C prototype. */
 static Value *native_primitive(Primitive primitive, const Value *arguments) {
     if (primitive == prim_read) return nr_read_sexp();
-    if (primitive == prim_install_macros) {
-        finish_building_values(&installed_builder);
-        release_value(installed_forms);
-        installed_forms = arguments[0];
-        retain_value(installed_forms);
-        building_values = &installed_builder;
-        Value result = primitive(arguments);
-        building_values = installed_builder.previous;
-        return box(result);
-    }
     ValueBuilder builder;
     start_building_values(&builder);
     Value *result = box(primitive(arguments));

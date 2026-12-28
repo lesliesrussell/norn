@@ -124,6 +124,7 @@ struct Function {
     struct EvalFunction *interpreted;
 #ifdef NORN_NATIVE_RUNTIME
     Value as_sexp;
+    struct Function *build_next;
 #endif
 };
 struct Env { int id; Value value; Env *outer; };

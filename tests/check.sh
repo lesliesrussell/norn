@@ -671,3 +671,16 @@ cmp "$tmp/expected" "$tmp/actual"
 printf '%s\n' '"dynamic"' '("shared" "shared")' '"before"' | "$tmp/string-rc" > "$tmp/actual"
 printf '%s\n' t t t > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
+
+./nornc tests/macro-rc.norn > "$tmp/macro-rc.ll"
+grep -E '^@norn_quote_pair_.*private constant' "$tmp/macro-rc.ll" >/dev/null
+grep -E '^@norn_static_closure_.*private constant' "$tmp/macro-rc.ll" >/dev/null
+if grep -F 'call ptr @nr_cons' "$tmp/macro-rc.ll" >/dev/null; then
+    echo 'quoted code should use static objects' >&2
+    exit 1
+fi
+./nornc tests/macro-rc.norn -o "$tmp/macro-rc.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/macro-rc.o" "$tmp/debug-runtime.o" -o "$tmp/macro-rc"
+"$tmp/macro-rc" > "$tmp/actual"
+printf '%s\n' '(9223372036854775807 "macro")' '(quote (-9223372036854775808 "macro"))' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"

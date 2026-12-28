@@ -1,0 +1,11 @@
+(defmacro from-capture (x)
+  (let* ((wrap (lambda (y) `(quote (,x ,y)))))
+    (funcall wrap "macro")))
+
+(defun show-constant ()
+  (prin1 (from-capture 9223372036854775807)))
+
+(funcall #'show-constant)
+(terpri)
+(prin1 (macroexpand '(from-capture -9223372036854775808)))
+(terpri)
