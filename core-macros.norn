@@ -198,3 +198,127 @@
          (state (local-state-names parameters nil))
          (procedure (local-tail-body (cdr (cdr definition)) name state)))
     `(progn ,@(local-entry-body body name parameters state procedure))))
+
+
+(defmacro defstruct (name &rest fields)
+  `(declaim (%struct ,name ,@fields)))
+
+(defmacro defunion (name &rest cases)
+  `(declaim (%union ,name ,@cases)))
+
+(defun match-wild-p (pattern)
+  (or (eql pattern '_) (and (consp pattern) (eql (car pattern) 'var))))
+
+(defun match-case-pattern-p (pattern)
+  (and (consp pattern)
+       (null (or (eql (car pattern) 'var) (eql (car pattern) 'list)
+                (eql (car pattern) 'cons)))))
+
+(defun match-irrefutable-fields-p (fields)
+  (or (null fields)
+      (and (match-wild-p (car fields)) (match-irrefutable-fields-p (cdr fields)))))
+
+(defun match-list-pattern (patterns)
+  (if patterns (list 'cons (car patterns) (match-list-pattern (cdr patterns))) nil))
+
+(defun match-field-tests (patterns value case-name index yes no)
+  (if patterns
+      (let* ((field (gensym)))
+        `(let* ((,field (%case-field ,value ,case-name ,index)))
+           ,(match-pattern-test (car patterns) field
+              (match-field-tests (cdr patterns) value case-name (+ index 1) yes no) no)))
+      yes))
+
+(defun match-pattern-test (pattern value yes no)
+  (cond
+    ((eql pattern '_) yes)
+    ((and (consp pattern) (eql (car pattern) 'var))
+     `(let* ((,(car (cdr pattern)) ,value)) ,yes))
+    ((and (consp pattern) (eql (car pattern) 'list))
+     (match-pattern-test (match-list-pattern (cdr pattern)) value yes no))
+    ((and (consp pattern) (eql (car pattern) 'cons))
+     (let* ((head (gensym)) (tail (gensym)))
+       `(if (consp ,value)
+            (let* ((,head (car ,value)) (,tail (cdr ,value)))
+              ,(match-pattern-test (car (cdr pattern)) head
+                (match-pattern-test (car (cdr (cdr pattern))) tail yes no) no))
+            ,no)))
+    ((consp pattern)
+     (let* ((case-name (car pattern)))
+       `(if (%case-test ,value ,case-name)
+            (progn (%case-arity ,value ,case-name ,(match-pattern-count (cdr pattern)))
+                   ,(match-field-tests (cdr pattern) value case-name 0 yes no))
+            ,no)))
+    (t `(if (equal (to-sexp ,value) (to-sexp ',pattern)) ,yes ,no))))
+
+(defun match-clause-body (clause fallback)
+  (let* ((body (cdr clause)))
+    (if (eql (car body) ':when)
+        `(if ,(car (cdr body)) (progn ,@(cdr (cdr body))) ,fallback)
+        `(progn ,@body))))
+
+(defun match-covering-clause-p (clause case-name)
+  (let* ((pattern (car clause)))
+    (and (null (eql (car (cdr clause)) ':when))
+         (or (match-wild-p pattern)
+             (and (match-case-pattern-p pattern) (eql (car pattern) case-name)
+                  (match-irrefutable-fields-p (cdr pattern)))))))
+
+(defun match-covered-p (clauses case-name)
+  (and clauses
+       (or (match-covering-clause-p (car clauses) case-name)
+           (match-covered-p (cdr clauses) case-name))))
+
+(defun match-case-body (clauses value case-name)
+  (if (null clauses)
+      '(error '|no matching pattern|)
+      (let* ((clause (car clauses)) (pattern (car clause))
+             (fallback (match-case-body (cdr clauses) value case-name))
+             (body (match-clause-body clause fallback)))
+        (cond ((match-wild-p pattern) (match-pattern-test pattern value body fallback))
+              ((and (match-case-pattern-p pattern) (eql (car pattern) case-name))
+               `(progn (%case-arity ,value ,case-name ,(match-pattern-count (cdr pattern)))
+                       ,(match-field-tests (cdr pattern) value case-name 0 body fallback)))
+              (t fallback)))))
+
+(defun match-pattern-count (patterns)
+  (if patterns (+ 1 (match-pattern-count (cdr patterns))) 0))
+
+(defun match-tag-member-p (tag tags)
+  (and tags (or (eql tag (car tags)) (match-tag-member-p tag (cdr tags)))))
+
+(defun match-tags (clauses tags)
+  (if (null clauses) tags
+      (let* ((pattern (car (car clauses))) (tag (when (consp pattern) (car pattern))))
+        (match-tags (cdr clauses)
+          (if (and (match-case-pattern-p pattern) (null (match-tag-member-p tag tags)))
+              (cons tag tags)
+              tags)))))
+
+(defun match-dispatch-clauses (tags clauses value)
+  (if tags
+      (let* ((name (car tags)))
+        (cons (list name (if (match-covered-p clauses name) t nil)
+                    (match-case-body clauses value name))
+              (match-dispatch-clauses (cdr tags) clauses value)))
+      (when (match-covered-p clauses nil)
+        (list (list t t (match-case-body clauses value nil))))))
+
+(defun match-plain-clauses (clauses value)
+  (if (null clauses)
+      '(error '|no matching pattern|)
+      (let* ((clause (car clauses)) (fallback (match-plain-clauses (cdr clauses) value)))
+        (match-pattern-test (car clause) value (match-clause-body clause fallback) fallback))))
+
+(defmacro match (expression &body clauses)
+  (let* ((value (gensym)) (tags (match-tags clauses nil)))
+    `(let* ((,value ,expression))
+       ,(if tags
+            `(%union-dispatch ,value ,@(match-dispatch-clauses tags clauses value))
+            `(%match-plain ,value ,(if (match-covered-p clauses nil) t nil)
+                           ,(match-plain-clauses clauses value))))))
+
+
+; Only the C source reader, which emits the seed interpreter, uses seed forms.
+(defmacro compiler-bootstrap (native seed)
+  (if (native-source-p) native seed))

@@ -1,3 +1,4 @@
+#define NORN_SEED_READER
 #define NORN_C_BOOTSTRAP
 #include "native_runtime.c"
 

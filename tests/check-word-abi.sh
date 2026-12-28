@@ -41,7 +41,7 @@ cat >> "$tmp/audit.norn" <<'NORN'
     (scalar-select forms globals)
     (require-concrete-compiler-entries forms globals)))
 
-(audit-compiler-abi (specialize-program (expand-program (read-program nil))))
+(audit-compiler-abi (specialize-program (aggregate-index (expand-program (read-program nil)))))
 NORN
 
 ./nornc "$tmp/audit.norn" -o "$tmp/audit.o"

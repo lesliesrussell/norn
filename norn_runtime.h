@@ -34,7 +34,7 @@ typedef struct Env Env;
 typedef Value (*Body)(Env *, const Value *);
 typedef Value (*Primitive)(const Value *);
 typedef void (*NativeCode)(void);
-enum Tag { UNSET, NIL, INT, SYM, STR, PAIR, TYPED_LIST, FN, END };
+enum Tag { UNSET, NIL, INT, SYM, STR, PAIR, TYPED_LIST, FN, END, RECORD };
 struct Value {
     enum Tag tag;
     union {
@@ -44,6 +44,7 @@ struct Value {
         struct Pair *pair;
         struct WordPair *typed_list;
         struct Function *function;
+        struct NativeRecord *record;
     } as;
     size_t source_line;
     void *integer_owner;
@@ -377,6 +378,7 @@ static inline void print_symbol(const char *name) {
     putchar('|');
 }
 static inline void print_value(Value v);
+static void print_record(const struct NativeRecord *record);
 static inline void print_typed_items(const struct WordPair *list) {
     for (const struct WordPair *p = list; p; p = p->tail) {
         if (p != list) putchar(' ');
@@ -398,6 +400,7 @@ static inline void print_value(Value v) {
         break;
     case FN: fputs("<fn>", stdout); break;
     case END: fputs("<eof>", stdout); break;
+    case RECORD: print_record(v.as.record); break;
     case PAIR:
         putchar('(');
         while (v.tag == PAIR) {
@@ -467,6 +470,7 @@ static inline Value prim_eql(const Value *a) {
     case PAIR: return boolean(pair_identity(x.as.pair) == pair_identity(y.as.pair));
     case TYPED_LIST: return boolean(x.as.typed_list == y.as.typed_list);
     case FN: return boolean(x.as.function == y.as.function);
+    case RECORD: return boolean(x.as.record == y.as.record);
     default: return boolean(1);
     }
 }
@@ -642,6 +646,27 @@ static inline Value prim_source_context(const Value *a) {
     return nil();
 }
 
+static inline Value prim_native_source_p(const Value *args) {
+    (void)args;
+#ifdef NORN_SEED_READER
+    return nil();
+#else
+    return boolean(1);
+#endif
+}
+static inline Value prim_join_names(const Value *args) {
+    if (args[0].tag != SYM || args[1].tag != SYM) fail("join-names expects two symbols");
+    size_t left = strlen(args[0].as.symbol), right = strlen(args[1].as.symbol);
+    if (left > SIZE_MAX - right - 1) fail("symbol name too long");
+    char *joined = malloc(left + right + 1);
+    if (!joined) fail("out of memory");
+    memcpy(joined, args[0].as.symbol, left);
+    memcpy(joined + left, args[1].as.symbol, right + 1);
+    const char *name = intern_symbol(joined);
+    free(joined);
+    return symbol(name);
+}
+
 /* IR fragments hold existing symbols and fixnums. Emit them without
    constructing intermediate strings or calling back into Norn per item. */
 static inline Value prim_emit_ir_fragments(const Value *args) {
@@ -758,6 +783,8 @@ static inline Value lookup_builtin(const char *name);
  X("capture-cycle-error", capture_cycle_error, 1, SYM, ANY, ANY) \
  X("error", error, 1, SYM, ANY, ANY) X("clone", clone, 1, ANY, ANY, ANY) \
  X("source-context", source_context, 1, ANY, ANY, NIL) \
+ X("native-source-p", native_source_p, 0, ANY, ANY, BOOL) \
+ X("join-names", join_names, 2, SYM, SYM, SYM) \
  X("emit-ir-fragments", emit_ir_fragments, 1, ANY, ANY, NIL) \
  X("emit-llvm-string", emit_llvm_string, 1, ANY, ANY, NIL) \
  X("abi-audit-p", abi_audit_p, 0, ANY, ANY, ANY) \

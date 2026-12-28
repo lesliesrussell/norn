@@ -733,3 +733,19 @@ for mode in 1 2 3; do
     done
 done
 printf '%s\n' 'Owned arrays, borrowing, bounds and cleanup passed.'
+
+. tests/aggregate-rejections.sh
+./nornc tests/aggregates.norn -o "$tmp/aggregates.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/aggregates.o" "$tmp/debug-runtime.o" -o "$tmp/aggregates"
+(ulimit -s 256; "$tmp/aggregates") > "$tmp/actual"
+cmp tests/aggregates.expected "$tmp/actual"
+cat > "$tmp/checked-record.norn" <<'NORN'
+(prin1 (checked-record (option fixnum) (to-sexp (make-some (string) "wrong"))))
+NORN
+./nornc "$tmp/checked-record.norn" -o "$tmp/checked-record.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/checked-record.o" "$tmp/debug-runtime.o" -o "$tmp/checked-record"
+status=0
+"$tmp/checked-record" > "$tmp/actual" 2> "$tmp/error" || status=$?
+test "$status" = 1
+grep -F 'record type does not match' "$tmp/error" >/dev/null
+printf '%s\n' 'Structs, unions, pattern coverage, tail calls and cleanup passed.'

@@ -18,7 +18,7 @@ static void remove_temps(void);
    by exiting the process. Production gives malloc the payload size. */
 enum ManagedKind {
     MANAGED_INTEGER, MANAGED_STRING, MANAGED_MIXED_PAIR, MANAGED_TYPED_PAIR,
-    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_ARRAY, MANAGED_KIND_COUNT
+    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_ARRAY, MANAGED_RECORD, MANAGED_KIND_COUNT
 };
 #ifdef NORN_RC_DEBUG
 static size_t live_objects[MANAGED_KIND_COUNT];
@@ -356,6 +356,33 @@ static void check_strings(void) {
 #endif
 }
 
+typedef struct {
+    const char *name;
+    int64_t kind;
+    uint64_t word;
+} RecordField;
+
+typedef struct NativeRecord {
+    size_t references, size;
+    const char *name, *variant, *signature;
+    struct NativeRecord *pending;
+    Value as_sexp;
+    RecordField fields[];
+} NativeRecord;
+
+static NativeRecord *pending_records;
+void nr_record_retain(NativeRecord *record) {
+    if (record->references == SIZE_MAX) fail("record reference count overflow");
+    ++record->references;
+}
+void nr_record_release(NativeRecord *record) {
+    if (--record->references) return;
+    record->pending = pending_records;
+    pending_records = record;
+    drain_reference_queue();
+}
+Value *nr_box_record(NativeRecord *record) { return &record->as_sexp; }
+
 static void retain_value(Value value) {
     switch (value.tag) {
     case INT:
@@ -374,6 +401,7 @@ static void retain_value(Value value) {
         break;
     case TYPED_LIST: nr_word_list_retain(value.as.typed_list); break;
     case FN: nr_closure_retain(value.as.function); break;
+    case RECORD: nr_record_retain(value.as.record); break;
     default: break;
     }
 }
@@ -399,6 +427,7 @@ static void release_value(Value value) {
     }
     case TYPED_LIST: nr_word_list_release(value.as.typed_list); break;
     case FN: nr_closure_release(value.as.function); break;
+    case RECORD: nr_record_release(value.as.record); break;
     default: break;
     }
 }
@@ -570,6 +599,10 @@ static Value *box(Value value) {
     if (value.tag == TYPED_LIST) {
         retain_value(value);
         return typed_list_word(value.as.typed_list);
+    }
+    if (value.tag == RECORD) {
+        nr_record_retain(value.as.record);
+        return nr_box_record(value.as.record);
     }
     if (value.tag == FN) {
         retain_value(value);
@@ -861,6 +894,7 @@ static void release_global_reference(uint64_t value, int kind) {
     case 2: nr_closure_release((struct Function *)(uintptr_t)value); break;
     case 3: nr_release_string((const char *)(uintptr_t)value); break;
     case 4: nr_mixed_list_release((struct Pair *)(uintptr_t)value); break;
+    case 5: nr_record_release((NativeRecord *)(uintptr_t)value); break;
     }
 }
 
@@ -886,7 +920,80 @@ static void retain_array_element(uint64_t value, int kind) {
     case 2: nr_closure_retain((struct Function *)(uintptr_t)value); break;
     case 3: nr_retain_string((const char *)(uintptr_t)value); break;
     case 4: nr_mixed_list_retain((struct Pair *)(uintptr_t)value); break;
+    case 5: nr_record_retain((NativeRecord *)(uintptr_t)value); break;
     }
+}
+
+NativeRecord *nr_record_new(const char *name, const char *variant, const char *signature,
+                            size_t size, const RecordField *fields) {
+    if (size > (SIZE_MAX - sizeof(NativeRecord)) / sizeof(RecordField))
+        fail("record has too many fields");
+    register_managed_cleanup();
+    NativeRecord *record = allocate_managed(sizeof(*record) + size * sizeof(*fields),
+                                           MANAGED_RECORD);
+    *record = (NativeRecord){.references = 1, .size = size, .name = name, .variant = variant,
+                            .signature = signature,
+                            .as_sexp = {.tag = RECORD, .as.record = record}};
+    if (size) memcpy(record->fields, fields, size * sizeof(*fields));
+    return record;
+}
+NativeRecord *nr_record_copy(NativeRecord *record) {
+    if (record->references == 1) return record;
+    NativeRecord *result = nr_record_new(record->name, record->variant, record->signature, record->size, record->fields);
+    for (size_t i = 0; i < record->size; ++i)
+        retain_array_element(record->fields[i].word, (int)record->fields[i].kind);
+    nr_record_release(record);
+    return result;
+}
+void nr_record_replace(NativeRecord *record, size_t index, uint64_t word) {
+    RecordField *field = &record->fields[index];
+    release_global_reference(field->word, (int)field->kind);
+    field->word = word;
+}
+uint64_t nr_record_field(NativeRecord *record, const char *variant, size_t index) {
+    if (index >= record->size || (variant && (!record->variant || strcmp(variant, record->variant))))
+        fail("field does not belong to this union case. Match the case before reading its fields");
+    RecordField *field = &record->fields[index];
+    retain_array_element(field->word, (int)field->kind);
+    return field->word;
+}
+_Bool nr_record_case(NativeRecord *record, const char *variant) {
+    return record->variant && !strcmp(record->variant, variant);
+}
+_Bool nr_record_is(Value *word, const char *name) {
+    Value value = sexp_value(word);
+    return value.tag == RECORD && !strcmp(value.as.record->name, name);
+}
+NativeRecord *nr_check_record(Value *word, const char *signature) {
+    Value value = sexp_value(word);
+    if (value.tag != RECORD || strcmp(value.as.record->signature, signature))
+        fail("record type does not match. Check the declaration and concrete type arguments");
+    return value.as.record;
+}
+static void print_record(const NativeRecord *record) {
+    putchar('(');
+    print_symbol(record->name);
+    if (record->variant) { putchar(' '); print_symbol(record->variant); }
+    for (size_t i = 0; i < record->size; ++i) {
+        const RecordField *field = &record->fields[i];
+        uint64_t word = field->word;
+        fputs(" :", stdout);
+        fputs(field->name, stdout);
+        putchar(' ');
+        switch (field->kind) {
+        case -1: print_value(integer((int64_t)word)); break;
+        case -2: print_value(boolean(word != 0)); break;
+        case -3: print_value(unpack_word(word, WORD_SYMBOL)); break;
+        case 0: print_value(sexp_value((Value *)(uintptr_t)word)); break;
+        case 1: if (word) print_value((Value){.tag = TYPED_LIST, .as.typed_list = (struct WordPair *)(uintptr_t)word});
+                else print_value(nil()); break;
+        case 2: fputs("<fn>", stdout); break;
+        case 3: print_value(string((const char *)(uintptr_t)word)); break;
+        case 4: print_value(list_as_sexp((struct Pair *)(uintptr_t)word)); break;
+        case 5: print_record((NativeRecord *)(uintptr_t)word); break;
+        }
+    }
+    putchar(')');
 }
 
 NativeArray *nr_array_new(int64_t length, uint64_t initializer, int kind) {
@@ -966,6 +1073,10 @@ static void release_managed_storage(void) {
     clear_atom_table(symbol_table);
     clear_atom_table(string_literals);
 #ifdef NORN_RC_DEBUG
+    if (live_objects[MANAGED_RECORD]) {
+        fprintf(stderr, "norn: %zu live records at exit\n", live_objects[MANAGED_RECORD]);
+        abort();
+    }
     if (live_objects[MANAGED_MACRO_DATA]) {
         fprintf(stderr, "norn: %zu live macro metadata objects at exit\n",
                 live_objects[MANAGED_MACRO_DATA]);
@@ -1105,7 +1216,7 @@ static void check_word_cells(void) {
 
 enum CaptureKind {
     CAPTURE_UNCOUNTED, CAPTURE_SEXP, CAPTURE_LIST, CAPTURE_FUNCTION, CAPTURE_STRING, CAPTURE_CELL,
-    CAPTURE_MIXED_LIST
+    CAPTURE_MIXED_LIST, CAPTURE_RECORD
 };
 
 
@@ -1162,6 +1273,7 @@ static void destroy_closure(struct Function *dead) {
         case CAPTURE_STRING: nr_release_string((const char *)(uintptr_t)word); break;
         case CAPTURE_CELL: nr_word_cell_release((WordCell *)(uintptr_t)word); break;
         case CAPTURE_MIXED_LIST: nr_mixed_list_release((struct Pair *)(uintptr_t)word); break;
+        case CAPTURE_RECORD: nr_record_release((NativeRecord *)(uintptr_t)word); break;
         }
     }
     free_managed(dead);
@@ -1171,7 +1283,7 @@ static void drain_reference_queue(void) {
     static int draining;
     if (draining) return;
     draining = 1;
-    while (pending_pairs || pending_lists || pending_closures) {
+    while (pending_pairs || pending_lists || pending_closures || pending_records) {
         if (pending_pairs) {
             struct Pair *dead = pending_pairs;
             pending_pairs = dead->next;
@@ -1190,6 +1302,12 @@ static void drain_reference_queue(void) {
             struct WordPair *dead = pending_lists;
             pending_lists = (struct WordPair *)(uintptr_t)(dead->metadata & ~(uint64_t)7);
             destroy_word_pair(dead);
+        } else if (pending_records) {
+            NativeRecord *dead = pending_records;
+            pending_records = dead->pending;
+            for (size_t i = 0; i < dead->size; ++i)
+                release_global_reference(dead->fields[i].word, (int)dead->fields[i].kind);
+            free_managed(dead);
         } else {
             struct Function *dead = pending_closures;
             pending_closures = dead->pending;
@@ -1229,6 +1347,11 @@ static const char *skip_abi_type(const char *type) {
     case 'i': case 'b': case 's': case 't': case 'L': case 'x': case 'F':
         return type;
     case 'l': case 'r': case 'a': case 'm': case 'o': return skip_abi_type(type);
+    case 'R':
+        while (*type >= '0' && *type <= '9') ++type;
+        if (*type++ != ':') fail("invalid record signature");
+        while (*type != ';') type = skip_abi_type(type);
+        return type + 1;
     case 'f':
         if (*type++ != '(') fail("invalid function signature");
         while (*type != ')') type = skip_abi_type(type);

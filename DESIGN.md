@@ -177,3 +177,43 @@ constructor length. For an array parameter, the compiler reads the
 length once. LLVM may use those values to prove an access is in bounds.
 A runtime cleanup chain links active slots so fatal errors drop
 their arrays, including an argument prepared for a call that never starts.
+
+## Structs and unions
+
+`(defstruct point (x fixnum) (y fixnum))` declares a nominal type
+`point`. It defines a positional constructor `make-point`, field readers
+`point-x` and `point-y`, and a predicate `point-p`. A copy such as
+`(copy-point p :y 9)` replaces named fields. Replacement values are
+evaluated once in source order. If the copy operation owns the only
+reference, it reuses the object. Otherwise it allocates a new object.
+
+`(defunion shape (circle (r fixnum)) (rect (w fixnum) (h fixnum)))`
+declares a nominal type with a closed set of cases. Constructors are
+`make-circle` and `make-rect`. A declaration name can include type
+parameters, as in `(defunion (option element) (none) (some (value element)))`.
+Write `(option fixnum)` for an instance. Generic constructors take a
+literal list of concrete types before the field values, for example
+`(make-some (fixnum) 12)`. Generic fields and recursive fields use the
+same declarations and are checked before lowering.
+
+Fields are immutable and stored in their statically known word
+representation. Arrays and buffers cannot be fields. A record owns its
+counted fields. Releasing records and their fields uses the shared
+iterative reference-count work queue. Shared records cannot introduce
+cycles through a mutable captured binding. Printing shows the type, case
+when applicable, and field names and values.
+
+`match` is a macro. Patterns include a case with positional subpatterns,
+`(var name)`, literals, and `_`. A clause may have `:when guard` before
+its body. The macro builds case dispatch and ordinary branches for
+guards and nested patterns. Type checking validates case names and
+coverage in the core union dispatch. A case counts as covered only when
+an unguarded clause handles every value of that case. An explicit
+default handles the remaining cases. The dispatch retains the tail
+position of each clause body.
+
+`(checked-record (option fixnum) value)` extracts a record from a
+`sexp` after checking its exact type, including its generic arguments.
+The C seed reader uses list descriptors for compiler frame slots.
+The compiler it produces, and subsequent native generations, compile
+the frame-slot structs and union through the ordinary native path.
