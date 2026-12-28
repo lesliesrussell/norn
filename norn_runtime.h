@@ -644,6 +644,14 @@ static inline Value prim_abi_audit_finish(const Value *args) {
     exit(abi_mismatches ? 1 : 0);
 }
 
+static inline Value prim_capture_cycle_error(const Value *a) {
+    fprintf(stderr, "%s:%zu: captured mutable binding %s has a type that can contain a closure\n",
+            source_filename, a[0].source_line ? a[0].source_line : (source_line ? source_line : 1),
+            a[0].tag == SYM ? a[0].as.symbol : "<unknown>");
+    fputs("help: pass the changing value explicitly or declare a cycle-safe type\n", stderr);
+    exit(1);
+}
+
 static inline Value prim_error(const Value *a) {
     if (a[0].tag != SYM) fail("error expects a symbol");
     const char *message = a[0].as.symbol;
@@ -679,6 +687,7 @@ static inline Value lookup_builtin(const char *name);
  X("read", read, 0, ANY, ANY, ANY) X("prin1", print, 1, ANY, ANY, ANY) \
  X("terpri", newline, 0, ANY, ANY, NIL) X("emit", emit, 1, SYM, ANY, NIL) \
  X("emit-c-string", cstr, 1, ANY, ANY, NIL) X("emit-c-integer", cint, 1, INT, ANY, NIL) \
+ X("capture-cycle-error", capture_cycle_error, 1, SYM, ANY, ANY) \
  X("error", error, 1, SYM, ANY, ANY) X("clone", clone, 1, ANY, ANY, ANY) \
  X("source-context", source_context, 1, ANY, ANY, NIL) \
  X("emit-llvm-string", emit_llvm_string, 1, ANY, ANY, NIL) \

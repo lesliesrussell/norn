@@ -334,6 +334,52 @@ reject 'assignment type does not match declaration' <<'NORN'
     (funcall read-n)))
 NORN
 
+reject 'captured mutable binding data has a type that can contain a closure' <<'NORN'
+(declaim (ftype (function (sexp) sexp) capture))
+(defun capture (data)
+  (let* ((reader (lambda () data)))
+    (setq data (to-sexp 1))
+    (funcall reader)))
+NORN
+
+reject 'captured mutable binding callback has a type that can contain a closure' <<'NORN'
+(declaim (ftype (function ((function (integer) integer)) integer) capture))
+(defun capture (callback)
+  (let* ((reader (lambda () (funcall callback 42))))
+    (setq callback callback)
+    (funcall reader)))
+NORN
+
+reject 'captured mutable binding data has a type that can contain a closure' <<'NORN'
+(declaim (ftype (function ((list-of sexp)) sexp) capture))
+(defun capture (data)
+  (let* ((reader (lambda () (car data))))
+    (setq data nil)
+    (funcall reader)))
+NORN
+
+reject 'captured mutable macro binding data has type sexp' <<'NORN'
+(defmacro captured-write ()
+  (let* ((data '(start))
+         (update (lambda () (setq data '(changed)))))
+    (funcall update)
+    data))
+(captured-write)
+NORN
+
+cat > "$tmp/capture-shadow.norn" <<'NORN'
+(let* ((data '(outer))
+       (f (lambda ()
+            (let* ((data '(inner)))
+              (setq data '(shadow))
+              data))))
+  (setq data '(changed))
+  (prin1 (list data (funcall f))))
+(terpri)
+NORN
+printf '%s\n' '((changed) (shadow))' > "$tmp/expected"
+check_program "$tmp/capture-shadow.norn"
+
 printf '%s\n' '(55 ("hello") ((1 2 3)))' > "$tmp/expected"
 check_program tests/typed-lists.norn
 ./nornc tests/typed-lists.norn > "$tmp/typed-lists.ll"

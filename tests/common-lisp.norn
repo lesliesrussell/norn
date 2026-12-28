@@ -4,12 +4,23 @@
 (defparameter *other* 'before)
 (defparameter *other* 'after)
 
+(declaim
+  (ftype (function (integer) (function () integer)) make-counter)
+  (ftype (function (sexp) sexp) next-counter)
+  (ftype (function (integer) sexp) make-mixed-counter))
+
 (defun make-counter (x)
   (lambda ()
     (setq x (+ x 1))
     x))
 
-(let* ((counter (make-counter 3))
+(defun next-counter (counter)
+  (to-sexp (funcall (sexp-to-function (function () integer) counter))))
+
+(defun make-mixed-counter (start)
+  (function-to-sexp (make-counter start)))
+
+(let* ((counter (make-mixed-counter 3))
        (ignored)
        default
        (f #'list))
@@ -17,9 +28,9 @@
                   *value*
                   *other*
                   (cond (nil (error 'unreachable))
-                        ((funcall counter))
+                        ((next-counter counter))
                         (t (error 'unreachable)))
-                  (funcall counter)
+                  (next-counter counter)
                   (cond (0 6 7))
                   (if 0 t nil)
                   (if nil 'unreachable)

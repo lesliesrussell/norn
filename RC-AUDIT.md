@@ -19,6 +19,24 @@ To inspect the compiler's local closures, run:
 grep -E 'define internal tailcc i64 @norn_lambda_|@nr_word_closure\(.*@norn_lambda_' /tmp/norn-compiler.ll
 ```
 
+## Repository-wide cycle audit
+
+| Binding | Reason | Migration |
+| --- | --- | --- |
+| `parts` in the previous `out` implementation | The expansion of `loop` captured and reassigned a `sexp` cursor | The current `out` passes the cursor to a named tail call |
+| `x` in `tests/common-lisp.norn` | An undeclared parameter defaults to `sexp`, and the counter closure both captures and writes it | Declare the counter state as an integer and explicitly convert at the mixed-data test boundary |
+| `xs` in `tests/shared-lists.norn` | The reader captured a mixed list binding that the enclosing scope later reassigned | Capture the immutable alias `ys` and keep the independent reassignment of `xs` |
+
+The audit covered the bootstrap compiler, macro definitions and their
+uses, examples, benchmarks, test sources, and Norn inputs embedded in
+shell tests. The core `let` macro captures its quoted body without writing
+it. The generated `loop` and `dotimes` lambdas in the tail-call tests
+capture `total`, whose initializer and updates are integers. The typed
+counter and the existing rejected assignment fixture also capture
+integer state. The schema registry used by the query macro is global.
+Recursive loop and query helpers pass themselves as arguments and do not
+capture their own closures.
+
 ## Compiler baseline
 
 Before reference-counting changes, three native arm64 self-builds from
@@ -26,15 +44,6 @@ Before reference-counting changes, three native arm64 self-builds from
 The median was **0.641 seconds**. Peak child RSS, measured with Darwin
 `wait4`, was **702.14 MiB**. The timed commands read the same source and
 used the system Clang at `-O3`.
-
-## Representation question
-
-`(to-sexp 9223372036854775807)` calls `nr_integer`, which currently allocates
-an arena box. The ABI preserves all signed 64-bit fixnums and also uses the
-same one-word `sexp` representation for other kinds. An immediate tag cannot
-represent all those fixnums in that word. The ownership rule needs to clarify
-whether the heap box is counted separately from its uncounted integer
-payload. Counting the box preserves both the range and the one-word ABI.
 
 The [native arm64 workload log](benchmarks/audit/rc-before.txt) records
 ten runs with at least one second per timed phase, the exact build

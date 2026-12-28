@@ -6,7 +6,7 @@
 
 (let* ((xs *source*)
        (ys xs)
-       (read-xs (lambda () xs)))
+       (read-xs (lambda () ys)))
   (prin1 (list (eq xs ys) (eq xs *same-data*) (twice ys)
                (if t xs nil) (car xs) (funcall read-xs)))
   (terpri)

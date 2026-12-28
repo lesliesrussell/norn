@@ -7,7 +7,12 @@ typedef struct EvalBinding EvalBinding;
 typedef struct EvalDefinition EvalDefinition;
 typedef struct MacroContext MacroContext;
 
-struct EvalBinding { const char *name; Value value; EvalBinding *next; };
+struct EvalBinding {
+    const char *name;
+    Value value;
+    EvalBinding *next;
+    int captured, assigned;
+};
 struct EvalDefinition {
     const char *name;
     Value form, value;
@@ -16,6 +21,7 @@ struct EvalDefinition {
 };
 struct MacroContext {
     EvalDefinition *macros, *functions, *variables;
+    EvalBinding *enclosing_env;
     size_t expansions, depth;
     unsigned long serial;
     int compiling;
@@ -175,15 +181,9 @@ static inline MacroContext *macro_context(int compiling) {
 }
 static inline EvalBinding *bind_eval(EvalBinding *env, Value name, Value value) {
     EvalBinding *binding = allocate(sizeof(*binding));
-    *binding = (EvalBinding){eval_name(name), value, env};
+    *binding = (EvalBinding){.name = eval_name(name), .value = value, .next = env};
     return binding;
 }
-static inline Value *lookup_eval(EvalBinding *env, const char *name) {
-    for (; env; env = env->next)
-        if (strcmp(name, env->name) == 0) return &env->value;
-    return NULL;
-}
-
 static Value eval_form(Value form, EvalBinding *env, MacroContext *context);
 static Value macroexpand_in(Value form, MacroContext *context);
 
@@ -217,7 +217,12 @@ static inline EvalBinding *bind_macro_args(EvalBinding *env, Value params, Value
 }
 static inline Value invoke_eval(struct EvalFunction *function, Value args) {
     EvalBinding *env = bind_macro_args(function->env, function->params, args);
-    return eval_sequence(function->body, env, function->context);
+    MacroContext *context = function->context;
+    EvalBinding *previous = context->enclosing_env;
+    context->enclosing_env = function->env;
+    Value result = eval_sequence(function->body, env, context);
+    context->enclosing_env = previous;
+    return result;
 }
 static inline Value eval_apply(Value function, Value args) {
     if (function.tag != FN)
@@ -251,8 +256,21 @@ static inline Value eval_function(Value name, EvalBinding *env, MacroContext *co
 }
 static inline Value *eval_variable(Value name, EvalBinding *env, MacroContext *context, int reading) {
     const char *text = eval_name(name);
-    Value *value = lookup_eval(env, text);
-    if (value) return value;
+    int captured = 0;
+    for (; env; env = env->next) {
+        if (env == context->enclosing_env) captured = 1;
+        if (strcmp(text, env->name) != 0) continue;
+        env->captured |= captured;
+        env->assigned |= !reading;
+        if (env->captured && env->assigned) {
+            size_t line = form_line(name);
+            fprintf(stderr, "%s:%zu: captured mutable macro binding %s has type sexp\n",
+                    source_filename, line ? line : (source_line ? source_line : 1), text);
+            fputs("help: pass the changing value explicitly\n", stderr);
+            exit(1);
+        }
+        return &env->value;
+    }
     EvalDefinition *definition = find_definition(context->variables, text);
     if (!definition)
         macro_fail(name, "unbound variable in macro evaluation", "bind the variable or quote the symbol");
