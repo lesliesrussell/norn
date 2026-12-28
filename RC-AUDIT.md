@@ -125,3 +125,58 @@ All ten self-builds for each version emitted the matching compiler
 object byte-for-byte. Reference counting reduced the compiler's peak
 RSS by 84.8%. Self-build time increased, and the compiler object grew
 with the static quote data and the additional cleanup instructions.
+
+## Cell layout after the speed pass
+
+The live runtime list cells are 8-byte aligned and use three machine
+words on arm64 and x86-64. The production allocator requests 24 bytes
+per cell. Darwin arm64 `malloc_good_size` reports 32 bytes after
+rounding. Debug tracking adds a 24-byte allocation header before
+rounding on arm64.
+
+| Cell | Size | Byte offsets and fields |
+| --- | ---: | --- |
+| Typed runtime cell | 24 | 0 element word, 8 tail pointer, 16 packed count and element type |
+| Mixed runtime cell | 24 | 0 tagged element word, 8 tail handle, 16 packed count and mixed-cell marker |
+| Reader and syntax cell | 112 | 0 first `Value`, 32 rest `Value`, 64 count, 72 work-list link, 80 `sexp` view |
+
+A tagged pointer supplies a runtime cell's `sexp` view. When its count
+reaches zero, the count word holds the release queue link and destructor
+kind. The 112-byte cells retain source locations during reading, macro
+expansion, and compilation, and supply the layout for static quoted
+lists. When a compact cell needs a source location, a syntax view keeps
+the cell's identity and shares its contents.
+
+The runtime keeps separate bounded free lists for the 24-byte and
+112-byte sizes. Typed and mixed runtime cells share the 24-byte free
+list. Each free list holds up to 256 cells. Debug builds free cells
+immediately so sanitizer checks can detect stale accesses. No live
+allocation registry is compiled into production.
+
+The batch stress test builds and drops a 100-node list on every tail
+call. Release-build peak RSS was 1.781 MiB at both 10,000 and one million
+calls on a 256 KiB stack.
+
+## Fib code placement
+
+The earlier 20% difference reproduced by changing where the linked
+function starts. For each checkpoint, a padding-only arm64 object was
+linked between the unchanged runtime and the unchanged fib kernel
+object. The padding used a global symbol in `.text` followed by
+`.space N`, assembled with `cc -arch arm64 -c`. The same driver,
+kernel and runtime objects were linked in that order apart from the pad.
+Each placement ran five times for at least one second per sample.
+
+| Checkpoint | Function offsets modulo 4096 | Build median range |
+| --- | --- | ---: |
+| Pre-RC | 4092, 0, 4, 16 | 246.47–310.00 µs |
+| RC | 3944, 4088, 4092, 0, 4 | 263.22–339.08 µs |
+
+At offset 4092, the pre-RC build took 310.00 µs and the RC build took
+334.12 µs. Moving the same functions four bytes forward to offset zero
+lowered those medians to 246.47 and 267.08 µs respectively. That
+isolates placement as a cause of a difference of this size with the
+same kernel instructions. The experiment identifies a 4 KiB address
+boundary effect and leaves the processor-level mechanism undetermined.
+The samples and actual addresses are in
+[fib-layout.txt](benchmarks/audit/fib-layout.txt).

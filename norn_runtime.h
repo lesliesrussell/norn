@@ -42,7 +42,7 @@ struct Value {
         const char *symbol;
         const char *string;
         struct Pair *pair;
-        struct TypedList *typed_list;
+        struct WordPair *typed_list;
         struct Function *function;
     } as;
     size_t source_line;
@@ -54,21 +54,24 @@ struct Pair {
     struct Pair *next;
     Value as_sexp;
 };
-struct TypedList {
-    struct WordPair *head;
-    uint64_t element_type;
-    Value as_sexp;
-};
 struct WordPair {
     uint64_t head;
     struct WordPair *tail;
-    uint64_t element_type;
-    size_t references;
-    struct WordPair *pending;
-    struct TypedList view;
+    uint64_t metadata;
 };
 enum WordType { WORD_INT = 1, WORD_BOOL, WORD_SYMBOL, WORD_STRING, WORD_LIST };
 static const uint64_t WORD_TYPE_BASE = 8;
+/* Seven bits encode nesting depth and one of four terminal element types.
+   The remaining bits count owners until the cell enters the release queue. */
+enum { WORD_KIND_MASK = 127, WORD_REFERENCE = 128 };
+
+static inline uint64_t word_pair_type(const struct WordPair *cell) {
+    unsigned kind = cell->metadata & WORD_KIND_MASK;
+    uint64_t type = kind % 4 + 1;
+    for (unsigned depth = kind / 4; depth; --depth)
+        type = WORD_LIST + WORD_TYPE_BASE * type;
+    return type;
+}
 
 struct Function {
     size_t arity;
@@ -93,7 +96,9 @@ static inline Value symbol(const char *s) { return (Value){.tag = SYM, .as.symbo
 enum { STRING_BOX_TAG = 4 };
 typedef struct StringBox StringBox;
 struct StringBox {
+#ifdef NORN_RC_DEBUG
     StringBox *next, **previous;
+#endif
     size_t references;
     StringBox *build_next;
     char text[];
@@ -116,13 +121,26 @@ static inline Value cons(Value first, Value rest) {
     p->rest = rest;
     return (Value){.tag = PAIR, .as.pair = p};
 }
+enum { COMPACT_PAIR_BIT = 2 };
+static inline int is_compact_pair(const struct Pair *pair) {
+    return ((uintptr_t)pair & COMPACT_PAIR_BIT) != 0;
+}
+static inline struct Pair *pair_identity(struct Pair *pair) {
+    if (!is_compact_pair(pair) && pair->as_sexp.integer_owner)
+        return pair->as_sexp.integer_owner;
+    return pair;
+}
+static Value compact_first(struct Pair *pair);
+static Value compact_rest(struct Pair *pair);
 static inline Value first(Value v) {
     if (v.tag != PAIR) fail("first expects a nonempty list");
-    return v.as.pair->first;
+    struct Pair *pair = pair_identity(v.as.pair);
+    return is_compact_pair(pair) ? compact_first(pair) : pair->first;
 }
 static inline Value rest(Value v) {
     if (v.tag != PAIR) fail("rest expects a nonempty list");
-    return v.as.pair->rest;
+    struct Pair *pair = pair_identity(v.as.pair);
+    return is_compact_pair(pair) ? compact_rest(pair) : pair->rest;
 }
 static inline int64_t number(Value v) {
     if (v.tag != INT) fail("expected an integer");
@@ -135,8 +153,7 @@ static inline Value boolean(int value) { return value ? symbol("t") : nil(); }
 static inline Value typed_list(struct WordPair *head, uint64_t element_type) {
     if (!head) return nil();
     (void)element_type;
-    struct TypedList *view = &head->view;
-    return (Value){.tag = TYPED_LIST, .as.typed_list = view};
+    return (Value){.tag = TYPED_LIST, .as.typed_list = head};
 }
 static inline Value unpack_word(uint64_t bits, uint64_t type) {
     switch (type % WORD_TYPE_BASE) {
@@ -360,10 +377,10 @@ static inline void print_symbol(const char *name) {
     putchar('|');
 }
 static inline void print_value(Value v);
-static inline void print_typed_items(const struct TypedList *list) {
-    for (struct WordPair *p = list->head; p; p = p->tail) {
-        if (p != list->head) putchar(' ');
-        print_value(unpack_word(p->head, list->element_type));
+static inline void print_typed_items(const struct WordPair *list) {
+    for (const struct WordPair *p = list; p; p = p->tail) {
+        if (p != list) putchar(' ');
+        print_value(unpack_word(p->head, word_pair_type(list)));
     }
 }
 static inline void print_value(Value v) {
@@ -447,9 +464,8 @@ static inline Value prim_eql(const Value *a) {
     case INT: return boolean(x.as.integer == y.as.integer);
     case SYM: return boolean(strcmp(x.as.symbol, y.as.symbol) == 0);
     case STR: return boolean(x.as.string == y.as.string);
-    case PAIR: return boolean(x.as.pair == y.as.pair);
-    case TYPED_LIST: return boolean(x.as.typed_list->head == y.as.typed_list->head &&
-                                    x.as.typed_list->element_type == y.as.typed_list->element_type);
+    case PAIR: return boolean(pair_identity(x.as.pair) == pair_identity(y.as.pair));
+    case TYPED_LIST: return boolean(x.as.typed_list == y.as.typed_list);
     case FN: return boolean(x.as.function == y.as.function);
     default: return boolean(1);
     }
@@ -457,15 +473,15 @@ static inline Value prim_eql(const Value *a) {
 static inline Value prim_cons(const Value *a) { return cons(a[0], a[1]); }
 static inline Value prim_car(const Value *a) {
     if (a[0].tag == TYPED_LIST) {
-        struct TypedList *view = a[0].as.typed_list;
-        return unpack_word(view->head->head, view->element_type);
+        struct WordPair *view = a[0].as.typed_list;
+        return unpack_word(view->head, word_pair_type(view));
     }
     return a[0].tag == NIL ? nil() : first(a[0]);
 }
 static inline Value prim_cdr(const Value *a) {
     if (a[0].tag == TYPED_LIST) {
-        struct TypedList *view = a[0].as.typed_list;
-        return typed_list(view->head->tail, view->element_type);
+        struct WordPair *view = a[0].as.typed_list;
+        return typed_list(view->tail, word_pair_type(view));
     }
     return a[0].tag == NIL ? nil() : rest(a[0]);
 }

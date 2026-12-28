@@ -30,6 +30,7 @@ struct MacroContext {
     size_t expansions, depth;
     unsigned long serial;
     int compiling;
+    int iteration_depth, restart_iteration;
 };
 struct EvalFunction {
     Value params, body;
@@ -339,6 +340,25 @@ static Value eval_step(Value form, EvalBinding *env, MacroContext *context) {
     if (word(op, "function")) return eval_function(only_operand(expanded), env, context);
     if (word(op, "lambda")) return eval_closure(args, env, context);
     if (word(op, "progn")) return eval_sequence(args, env, context);
+    if (word(op, "%again")) {
+        if (!context->iteration_depth)
+            macro_fail(expanded, "local jump outside its function", "call the local function from its body");
+        context->restart_iteration = 1;
+        return nil();
+    }
+    if (word(op, "%iterate")) {
+        Value body = only_operand(expanded);
+        Value result;
+        int outer_restart = context->restart_iteration;
+        ++context->iteration_depth;
+        do {
+            context->restart_iteration = 0;
+            result = eval_form(body, env, context);
+        } while (context->restart_iteration);
+        --context->iteration_depth;
+        context->restart_iteration = outer_restart;
+        return result;
+    }
     if (word(op, "if")) {
         if (args.tag != PAIR || rest(args).tag != PAIR)
             macro_fail(expanded, "if expects a test and a branch", "supply both operands");

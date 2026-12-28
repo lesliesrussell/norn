@@ -102,3 +102,24 @@ follow the same ownership rules as other counted values. Extraction copies
 out the integer and releases the box at last use. The representation is
 unobservable through `eq`, `eql`, `equal`, printing, and predicates. Debug
 builds count live integer boxes.
+
+### Iteration
+
+A `labels` form can define one fixed-arity local function with direct
+tail calls. The expansion checks uses in the entry and function body,
+including calls in conditional branches. The compiler evaluates jump
+arguments in order and updates the local function's parameters together.
+The backend emits a branch within the enclosing function and releases
+iteration-local values before jumping.
+
+`Loop while … do`, `dotimes`, and `dolist` expand to this form. Their
+outer variables stay in their lexical scope. An ordinary closure
+constructed inside a loop remains subject to the captured-variable
+rule. Automatic conversion of existing first-class lambda bindings
+and mutually recursive local functions is outside this lowering.
+
+Production allocation has no live-object registry. Debug builds track
+allocations and check outstanding references. Production keeps separate
+bounded free lists for 24-byte runtime cells and 112-byte syntax cells.
+Typed and mixed runtime lists share the 24-byte free list. Only cells
+whose count reached zero enter a free list.

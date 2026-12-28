@@ -659,7 +659,7 @@ cmp "$tmp/expected" "$tmp/actual"
 
 ./nornc tests/typed-list-rc.norn -o "$tmp/typed-list-rc.o"
 "$NORN_CC" -arch "$NORN_ARCH" "$tmp/typed-list-rc.o" "$tmp/debug-runtime.o" -o "$tmp/typed-list-rc"
-for mode in 1 2; do
+for mode in 1 2 4; do
     printf '%s\n' "$mode" | (ulimit -s 256; "$tmp/typed-list-rc") > "$tmp/actual"
     printf '%s\n' 1 > "$tmp/expected"
     cmp "$tmp/expected" "$tmp/actual"
@@ -692,3 +692,24 @@ cmp "$tmp/expected" "$tmp/actual"
 
 "$NORN_CC" -arch "$NORN_ARCH" -O2 -std=c17 -I. -Ibuild tests/list-reuse.c -o "$tmp/list-reuse"
 "$tmp/list-reuse"
+
+reject 'local function calls must be direct and in tail position' <<'NORN'
+(labels ((step (n) (if (= n 0) 0 (+ 1 (step (- n 1))))))
+  (step 3))
+NORN
+
+reject 'enter the local function with a direct tail call' <<'NORN'
+(labels ((step (n) n))
+  #'step)
+NORN
+
+./nornc tests/jump-loops.norn > "$tmp/jump-loops.ll"
+if grep -E 'call .*@(nr_word_closure|nr_word_target)' "$tmp/jump-loops.ll"; then
+    echo 'loop allocated or called a closure' >&2
+    exit 1
+fi
+./nornc tests/jump-loops.norn -o "$tmp/jump-loops.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/jump-loops.o" "$tmp/debug-runtime.o" -o "$tmp/jump-loops"
+(ulimit -s 256; "$tmp/jump-loops") > "$tmp/actual"
+printf '%s\n' '(done 2 1 0 "c" b a)' 1000000 > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"

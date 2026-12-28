@@ -44,7 +44,7 @@ static void release_deep_mixed_data(void) {
         list = next;
     }
     nr_sexp_release(list);
-    assert(live_mixed_pairs == 0);
+    assert(live_mixed_pairs == 0 && live_typed_pairs == 0);
 }
 
 int main(int argc, char **argv) {

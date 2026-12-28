@@ -1,0 +1,30 @@
+(declaim (ftype (function (sexp) sexp) collect-with-loops))
+
+(defun collect-with-loops (input)
+  (let* ((acc (to-sexp nil)))
+    (declare (type sexp acc))
+    (dolist (item input)
+      (setq acc (to-sexp (cons item (sexp-list-view acc)))))
+    (dotimes (i 3)
+      (setq acc (to-sexp (cons (to-sexp i) (sexp-list-view acc)))))
+    (let* ((remaining 1000000))
+      (loop while (< 0 remaining) do
+        (if (= remaining 1)
+            (setq acc (to-sexp (cons 'done (sexp-list-view acc)))))
+        (setq remaining (- remaining 1))))
+    acc))
+
+(prin1 (collect-with-loops '(a b "c")))
+(terpri)
+
+(declaim (ftype (function (fixnum) fixnum) count-local))
+(defun count-local (n)
+  (labels ((step (remaining total)
+             (if (= remaining 0)
+                 total
+                 (let* ((remaining (- remaining 1)))
+                   (step remaining (+ total 1))))))
+    (step n 0)))
+
+(prin1 (count-local 1000000))
+(terpri)
