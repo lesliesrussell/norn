@@ -2,6 +2,7 @@
 static _Noreturn void norn_exit(int status);
 #define NORN_EXIT norn_exit
 #include "norn_runtime.h"
+#include <unistd.h>
 
 extern void norn_entry(Env *);
 
@@ -18,7 +19,7 @@ static void remove_temps(void);
    by exiting the process. Production gives malloc the payload size. */
 enum ManagedKind {
     MANAGED_INTEGER, MANAGED_STRING, MANAGED_MIXED_PAIR, MANAGED_TYPED_PAIR,
-    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_ARRAY, MANAGED_RECORD, MANAGED_SOURCE_NODE, MANAGED_KIND_COUNT
+    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_ARRAY, MANAGED_RECORD, MANAGED_SOURCE_NODE, MANAGED_FILE, MANAGED_KIND_COUNT
 };
 #ifdef NORN_RC_DEBUG
 static size_t live_objects[MANAGED_KIND_COUNT];
@@ -156,6 +157,7 @@ static IntegerBox *integer_boxes;
 #endif
 
 static void release_managed_storage(void);
+static _Noreturn void norn_exit(int status);
 static void check_closures(void);
 static void drain_reference_queue(void);
 static void retain_value(Value value);
@@ -366,6 +368,8 @@ typedef struct {
 typedef struct NativeRecord {
     size_t references, size;
     const char *name, *variant, *signature;
+    const char *error_file;
+    uint64_t error_line;
     struct NativeRecord *pending;
     Value as_sexp;
     RecordField fields[];
@@ -1040,12 +1044,25 @@ _Static_assert(offsetof(NativeArray, items) == 16, "LLVM array layout");
 
 typedef struct ArrayOwner ArrayOwner;
 struct ArrayOwner {
-    NativeArray *value;
+    void *value;
     ArrayOwner *next, **previous;
 };
 _Static_assert(sizeof(ArrayOwner) == 24, "LLVM array owner layout");
 static ArrayOwner *array_owners;
 
+typedef struct NativeFile {
+    FILE *stream;
+} NativeFile;
+enum { FILE_OWNER_BIT = 1 };
+typedef struct { uint64_t status, word; } FileResult;
+static int program_argc;
+static char **program_argv;
+
+void nr_file_drop(NativeFile *resource) {
+    if (!resource) return;
+    fclose(resource->stream);
+    free_managed(resource);
+}
 static void retain_array_element(uint64_t value, int kind) {
     switch (kind) {
     case 0: nr_sexp_retain((Value *)(uintptr_t)value); break;
@@ -1075,6 +1092,8 @@ NativeRecord *nr_record_copy(NativeRecord *record) {
     NativeRecord *result = nr_record_new(record->name, record->variant, record->signature, record->size, record->fields);
     for (size_t i = 0; i < record->size; ++i)
         retain_array_element(record->fields[i].word, (int)record->fields[i].kind);
+    result->error_file = record->error_file;
+    result->error_line = record->error_line;
     nr_record_release(record);
     return result;
 }
@@ -1096,6 +1115,29 @@ _Bool nr_record_case(NativeRecord *record, const char *variant) {
 _Bool nr_record_is(Value *word, const char *name) {
     Value value = sexp_value(word);
     return value.tag == RECORD && !strcmp(value.as.record->name, name);
+}
+NativeRecord *nr_mark_error(NativeRecord *record, const char *file, uint64_t line) {
+    if (!record->error_file) {
+        record = nr_record_copy(record);
+        record->error_file = file;
+        record->error_line = line;
+    }
+    return record;
+}
+void nr_copy_error_origin(NativeRecord *wrapper, const NativeRecord *original) {
+    wrapper->error_file = original->error_file;
+    wrapper->error_line = original->error_line;
+}
+_Noreturn void nr_unhandled_error(NativeRecord *record, const char *file, uint64_t line) {
+    fflush(stdout);
+    if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0) fail("cannot report error");
+    printf("%s:%" PRIu64 ": unhandled error ", record->error_file ? record->error_file : file,
+           record->error_line ? record->error_line : line);
+    print_record(record);
+    putchar('\n');
+    fflush(stdout);
+    nr_record_release(record);
+    norn_exit(1);
 }
 NativeRecord *nr_check_record(Value *word, const char *signature) {
     Value value = sexp_value(word);
@@ -1127,6 +1169,105 @@ static void print_record(const NativeRecord *record) {
         }
     }
     putchar(')');
+}
+
+static FileResult file_failure(const char *operation, int code, const char *signature) {
+    RecordField fields[] = {
+        {"operation", -3, (uintptr_t)operation},
+        {"code", -1, (uint64_t)(int64_t)(code ? code : EIO)}
+    };
+    NativeRecord *error = nr_record_new("io-error", "io-failure", signature, 2, fields);
+    return (FileResult){1, (uintptr_t)error};
+}
+FileResult nr_file_open(const char *path, int64_t mode, const char *signature) {
+    register_managed_cleanup();
+    NativeFile *file = allocate_managed(sizeof(*file), MANAGED_FILE);
+    file->stream = fopen(string_text(path), mode == 1 ? "wb" : mode == 2 ? "ab" : "rb");
+    int code = errno;
+    nr_release_string(path);
+    if (!file->stream) {
+        free_managed(file);
+        return file_failure("open", code, signature);
+    }
+    return (FileResult){0, (uintptr_t)file};
+}
+FileResult nr_file_read(NativeFile *file, const char *signature) {
+    size_t used = 0, capacity = 4096;
+    char *text = malloc(capacity);
+    if (!text) fail("out of memory");
+    for (;;) {
+        size_t available = capacity - used - 1;
+        errno = 0;
+        size_t got = fread(text + used, 1, available, file->stream);
+        if (memchr(text + used, 0, got)) {
+            free(text);
+            return file_failure("read", EILSEQ, signature);
+        }
+        used += got;
+        if (got < available) {
+            if (ferror(file->stream)) {
+                int code = errno;
+                free(text);
+                return file_failure("read", code, signature);
+            }
+            break;
+        }
+        if (capacity > SIZE_MAX / 2) {
+            free(text);
+            return file_failure("read", EOVERFLOW, signature);
+        }
+        capacity *= 2;
+        char *larger = realloc(text, capacity);
+        if (!larger) { free(text); fail("out of memory"); }
+        text = larger;
+    }
+    text[used] = 0;
+    ValueBuilder builder;
+    start_building_values(&builder);
+    const char *value = read_counted_string(text);
+    free(text);
+    nr_retain_string(value);
+    finish_building_values(&builder);
+    return (FileResult){0, (uintptr_t)value};
+}
+FileResult nr_file_write(NativeFile *file, const char *value, const char *signature) {
+    const char *text = string_text(value);
+    size_t length = strlen(text);
+    errno = 0;
+    size_t written = fwrite(text, 1, length, file->stream);
+    int code = errno;
+    nr_release_string(value);
+    if (written != length) return file_failure("write", code, signature);
+    return (FileResult){0, written};
+}
+FileResult nr_file_close(NativeFile *file, const char *signature) {
+    int result = fclose(file->stream);
+    int code = errno;
+    free_managed(file);
+    if (result == EOF) return file_failure("close", code, signature);
+    return (FileResult){0, 1};
+}
+NativeFile *nr_standard_input(void) {
+    static NativeFile input;
+    input.stream = stdin;
+    return &input;
+}
+NativeFile *nr_standard_output(void) {
+    static NativeFile output;
+    output.stream = stdout;
+    return &output;
+}
+struct WordPair *nr_command_line_arguments(void) {
+    ValueBuilder builder;
+    start_building_values(&builder);
+    struct WordPair *args = NULL;
+    for (int i = program_argc - 1; i > 0; --i) {
+        const char *word = read_counted_string(program_argv[i]);
+        nr_retain_string(word);
+        args = nr_word_cons((uintptr_t)word, args, WORD_STRING);
+    }
+    finish_building_values(&builder);
+    return args;
 }
 
 NativeArray *nr_array_new(int64_t length, uint64_t initializer, int kind) {
@@ -1162,7 +1303,12 @@ void nr_array_own(ArrayOwner *owner, NativeArray *array) {
 void nr_array_drop_owner(ArrayOwner *owner) {
     *owner->previous = owner->next;
     if (owner->next) owner->next->previous = owner->previous;
-    nr_array_drop(owner->value);
+    uintptr_t value = (uintptr_t)owner->value;
+    if (value & FILE_OWNER_BIT) nr_file_drop((NativeFile *)(value & ~(uintptr_t)FILE_OWNER_BIT));
+    else nr_array_drop(owner->value);
+}
+void nr_file_own(ArrayOwner *owner, NativeFile *file) {
+    nr_array_own(owner, (NativeArray *)((uintptr_t)file | FILE_OWNER_BIT));
 }
 
 _Noreturn void nr_array_bounds(void) {
@@ -1186,7 +1332,7 @@ void nr_store_reference_global(uint64_t *address, _Bool *ready, uint64_t value,
 
 static void release_managed_storage(void) {
 #ifdef NORN_RC_DEBUG
-    if (array_owners || live_objects[MANAGED_ARRAY])
+    if (array_owners || live_objects[MANAGED_ARRAY] || live_objects[MANAGED_FILE])
         abort();
 #endif
     while (global_roots) {
@@ -1488,7 +1634,7 @@ struct WordTarget nr_word_target(struct Function *function, size_t argc) {
    scalar is a byte, lT is a typed list, and f(T...)T is a function type. */
 static const char *skip_abi_type(const char *type) {
     switch (*type++) {
-    case 'i': case 'b': case 's': case 't': case 'L': case 'x': case 'F':
+    case 'h': case 'i': case 'b': case 's': case 't': case 'L': case 'x': case 'F':
         return type;
     case 'l': case 'r': case 'a': case 'm': case 'o': return skip_abi_type(type);
     case 'R':
@@ -1496,10 +1642,13 @@ static const char *skip_abi_type(const char *type) {
         if (*type++ != ':') fail("invalid record signature");
         while (*type != ';') type = skip_abi_type(type);
         return type + 1;
-    case 'f':
+    case 'g': case 'f': {
+        int failing = type[-1] == 'g';
         if (*type++ != '(') fail("invalid function signature");
         while (*type != ')') type = skip_abi_type(type);
-        return skip_abi_type(type + 1);
+        type = skip_abi_type(type + 1);
+        return failing ? skip_abi_type(type) : type;
+    }
     default: fail("invalid function signature");
     }
 }
@@ -1590,6 +1739,8 @@ static void remove_temps(void) {
 }
 
 int main(int argc, char **argv) {
+    program_argc = argc;
+    program_argv = argv;
     const char *input = NULL, *output = NULL;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc && !output) output = argv[++i];
@@ -1640,7 +1791,9 @@ int main(int argc, char **argv) {
     return result;
 }
 #else
-int main(void) {
+int main(int argc, char **argv) {
+    program_argc = argc;
+    program_argv = argv;
     norn_entry(NULL);
     if (fflush(stdout) == EOF) fail("output write failed");
     release_managed_storage();

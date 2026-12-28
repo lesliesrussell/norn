@@ -749,3 +749,26 @@ status=0
 test "$status" = 1
 grep -F 'record type does not match' "$tmp/error" >/dev/null
 printf '%s\n' 'Structs, unions, pattern coverage, tail calls and cleanup passed.'
+
+. tests/effect-rejections.sh
+"$NORN_CC" -arch "$NORN_ARCH" -O2 -std=c17 -DNORN_RC_DEBUG -I. -Ibuild \
+    tests/file-close-error.c -o "$tmp/file-close-error"
+"$tmp/file-close-error"
+./nornc tests/effects.norn -o "$tmp/effects.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/effects.o" "$tmp/debug-runtime.o" -o "$tmp/effects"
+printf 'standard I/O\n' | (ulimit -s 256; ulimit -n 32; "$tmp/effects" "$tmp/io.txt") > "$tmp/actual"
+cmp tests/effects.expected "$tmp/actual"
+
+cat > "$tmp/unhandled-effect.norn" <<'NORN'
+(defunion demo-error (bad-record (number fixnum)))
+(declaim (ftype (function () fixnum :fails demo-error) bad))
+(defun bad () (fail (make-bad-record 17)))
+(try (bad))
+NORN
+./nornc "$tmp/unhandled-effect.norn" -o "$tmp/unhandled-effect.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/unhandled-effect.o" "$tmp/debug-runtime.o" -o "$tmp/unhandled-effect"
+status=0
+"$tmp/unhandled-effect" > "$tmp/actual" 2> "$tmp/error" || status=$?
+test "$status" = 1
+grep -F 'unhandled-effect.norn:3: unhandled error (demo-error bad-record :number 17)' "$tmp/error" >/dev/null
+printf '%s\n' 'Typed failures, tail try, file I/O and resource cleanup passed.'

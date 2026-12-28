@@ -237,3 +237,54 @@ compiler's existing list operations can read this tree through a
 view. They do not reconstruct the mixed lists. Subsequent rewrites
 can share existing tree nodes. The tree owns its links and releases
 them through the iterative reference-count work queue.
+
+## Typed errors and files
+
+A function that can fail declares its error union in its function type,
+for example `(function (string) string :fails io-error)`. The result
+type describes the success value. A failing function returns a status
+word and a value word, with the status selecting the result or error
+type. The error union is part of the exact function signature.
+
+`(fail error)` returns the declared error. `(try call)` extracts the
+success value or returns the error to the caller. A failing call must
+be used through `try` or `handle`. At top level, `try` reports an
+unhandled error with its union case, fields, and source location and
+exits nonzero. In an ordinary function, `try` requires a declared error
+union. If that union differs from the callee's, a single case with the
+callee error union as its only field permits automatic wrapping. When
+there is no unique such case, use `handle` to convert the error explicitly.
+
+`(handle call ((case (var field)) ... ) ...)` matches the error with
+the same patterns, guards, and exhaustive coverage as `match`. On
+success it yields the call's success value. A handler branch yields
+the same result type or exits via another control path.
+
+Failure is a normal return. Both success and failure release the
+owners that leave scope. A tail-position `try` makes a tail call
+when the callee's success and error types match the enclosing
+function's exactly. Wrapping an error requires work after the call.
+Array bounds errors and arithmetic overflow remain fatal.
+
+`file` is a unique owned resource. A file parameter borrows by default;
+`(mut file)` and `(move file)` mark mutable borrows and transfers in a
+function type. Formal parameters and arguments use the same markers as
+arrays. A file cannot be stored in shared data, returned while borrowed,
+or captured. Scope exit closes owned files. An explicit close consumes
+the file and can return an I/O error. Cleanup closes any remaining
+owned files during a fatal runtime error.
+
+`(open path)` opens a text file for reading. A literal `:write` or
+`:append` mode opens it for output. `(read (mut stream))` reads
+remaining text and `(write (mut stream) text)` returns bytes written.
+`(close (move stream))` closes it. These operations can fail with
+`io-error`. The existing zero-argument `read` still reads a Lisp
+form. `(standard-input)` and `(standard-output)` are process-owned
+streams usable directly within the `mut` marker of a read or write.
+`(command-line-arguments)` yields a list of strings after the
+executable name.
+
+The standard error union is `(defunion io-error
+(io-failure (operation symbol) (code fixnum)))`. A read at end of
+file succeeds with the empty string. File reads are text operations
+and report an I/O error for embedded NUL bytes.

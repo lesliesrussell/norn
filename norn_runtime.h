@@ -638,6 +638,13 @@ static inline Value prim_syntax_origin(const Value *a) {
     return result;
 }
 
+static inline Value prim_source_path(const Value *args) {
+    (void)args;
+    return string(source_filename);
+}
+static inline Value prim_source_form_line(const Value *args) {
+    return integer((int64_t)(args[0].source_line ? args[0].source_line : source_line));
+}
 static inline Value prim_source_context(const Value *a) {
     Value form = a[0];
     if (form.source_line) {
@@ -790,6 +797,8 @@ static inline Value lookup_builtin(const char *name);
  X("emit-c-string", cstr, 1, ANY, ANY, NIL) X("emit-c-integer", cint, 1, INT, ANY, NIL) \
  X("capture-cycle-error", capture_cycle_error, 1, SYM, ANY, ANY) \
  X("error", error, 1, SYM, ANY, ANY) X("clone", clone, 1, ANY, ANY, ANY) \
+ X("source-path", source_path, 0, ANY, ANY, STR) \
+ X("source-form-line", source_form_line, 1, ANY, ANY, INT) \
  X("source-context", source_context, 1, ANY, ANY, NIL) \
  X("native-source-p", native_source_p, 0, ANY, ANY, BOOL) \
  X("%program-tree", program_tree, 1, ANY, ANY, LIST) \

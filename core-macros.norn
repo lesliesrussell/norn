@@ -322,3 +322,7 @@
 ; Only the C source reader, which emits the seed interpreter, uses seed forms.
 (defmacro compiler-bootstrap (native seed)
   (if (native-source-p) native seed))
+
+(defmacro handle (call &rest handlers)
+  (let* ((received (gensym)))
+    `(%handle ,call ,received (match ,received ,@handlers))))
