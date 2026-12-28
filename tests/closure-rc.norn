@@ -1,0 +1,14 @@
+(declaim
+  (ftype (function (sexp) (function (integer) integer)) capture-integer)
+  (ftype (function ((function (integer) integer)) integer) invoke))
+
+(defun capture-integer (value)
+  (lambda (fallback)
+    (declare (type integer fallback))
+    (if (integerp value) value fallback)))
+
+(defun invoke (callback)
+  (funcall callback 0))
+
+(prin1 (invoke (capture-integer (to-sexp 9223372036854775807))))
+(terpri)

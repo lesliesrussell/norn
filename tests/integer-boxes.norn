@@ -1,0 +1,28 @@
+(declaim
+  (ftype (function (sexp) fixnum) extract-integer)
+  (ftype (function (fixnum) fixnum) check-integer))
+
+(defun extract-integer (value)
+  (if (integerp value) value (error '|expected a fixnum|)))
+
+(defun check-integer (number)
+  (let* ((word (to-sexp number))
+         (items (list word word))
+         (shared items))
+    (if (and (eq word (car shared))
+             (eql word (car (cdr items)))
+             (equal (to-sexp items) (to-sexp shared))
+             (equal (to-sexp items) (to-sexp (list (to-sexp number) word)))
+             (integerp word))
+        (progn
+          (prin1 word)
+          (terpri)
+          (extract-integer (car shared)))
+        (error '|integer round trip failed|))))
+
+(check-integer -4611686018427387904)
+(check-integer 4611686018427387903)
+(check-integer -4611686018427387905)
+(check-integer 4611686018427387904)
+(check-integer -9223372036854775808)
+(check-integer 9223372036854775807)

@@ -1,0 +1,19 @@
+(declaim
+  (ftype (function (fixnum (list-of fixnum)) (list-of fixnum)) build)
+  (ftype (function (fixnum (list-of fixnum)) fixnum) count-allocations))
+
+(defun build (n tail)
+  (if (= n 0) tail (build (- n 1) (cons n tail))))
+
+(defun count-allocations (n previous)
+  (if (= n 0)
+      (car previous)
+      (count-allocations (- n 1) (list n))))
+
+(let* ((mode (read)))
+  (if (integerp mode)
+      (if (= mode 1)
+          (prin1 (car (build 10000000 nil)))
+          (prin1 (count-allocations 100000000 nil)))
+      (error '|expected a stress test mode|)))
+(terpri)

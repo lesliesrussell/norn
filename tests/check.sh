@@ -586,3 +586,36 @@ awk '
     body && /call .* @nr_(list_car|is_integer|unbox_integer|primitive_)/ { bad=1 }
     END { if (seen != 1 || word != 1 || bad) exit 1 }
 ' "$tmp/list-benchmark.ll"
+
+"$NORN_CC" -arch "$NORN_ARCH" -O2 -std=c17 -DNORN_RC_DEBUG -I. -Ibuild tests/integer-boxes.c -o "$tmp/integer-boxes"
+"$tmp/integer-boxes" > "$tmp/actual"
+printf '%s\n' -4611686018427387904 4611686018427387903 -4611686018427387905 \
+    4611686018427387904 -9223372036854775808 9223372036854775807 > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+for violation in double-release stale-read; do
+    if "$tmp/integer-boxes" "$violation" 2> "$tmp/error"; then
+        echo "expected the integer-box debug check to fail" >&2
+        exit 1
+    fi
+    grep -F 'released integer box' "$tmp/error" >/dev/null
+done
+
+./nornc tests/integer-boxes.norn -o "$tmp/integer-program.o"
+"$NORN_CC" -arch "$NORN_ARCH" -O2 -std=c17 -DNORN_RC_DEBUG -Ibuild -c native_runtime.c -o "$tmp/debug-runtime.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/integer-program.o" "$tmp/debug-runtime.o" -o "$tmp/integer-program"
+"$tmp/integer-program" > "$tmp/actual"
+cmp "$tmp/expected" "$tmp/actual"
+
+./nornc tests/typed-list-rc.norn -o "$tmp/typed-list-rc.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/typed-list-rc.o" "$tmp/debug-runtime.o" -o "$tmp/typed-list-rc"
+for mode in 1 2; do
+    printf '%s\n' "$mode" | (ulimit -s 256; "$tmp/typed-list-rc") > "$tmp/actual"
+    printf '%s\n' 1 > "$tmp/expected"
+    cmp "$tmp/expected" "$tmp/actual"
+done
+
+./nornc tests/closure-rc.norn -o "$tmp/closure-rc.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/closure-rc.o" "$tmp/debug-runtime.o" -o "$tmp/closure-rc"
+"$tmp/closure-rc" > "$tmp/actual"
+printf '%s\n' 9223372036854775807 > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"

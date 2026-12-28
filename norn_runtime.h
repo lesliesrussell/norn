@@ -76,7 +76,13 @@ struct Value {
     size_t source_line;
 };
 struct Pair { Value first, rest; };
-struct WordPair { uint64_t head; struct WordPair *tail; };
+struct WordPair {
+    uint64_t head;
+    struct WordPair *tail;
+    uint64_t element_type;
+    size_t references;
+    struct WordPair *pending;
+};
 struct TypedList { struct WordPair *head; uint64_t element_type; };
 enum WordType { WORD_INT = 1, WORD_BOOL, WORD_SYMBOL, WORD_STRING, WORD_LIST };
 static const uint64_t WORD_TYPE_BASE = 8;
@@ -88,6 +94,9 @@ struct Function {
     Env *env;
     NativeCode code;
     const uint64_t *captures;
+    size_t capture_count;
+    size_t references;
+    struct Function *pending;
     const char *signature;
     struct EvalFunction *interpreted;
 };
@@ -427,6 +436,21 @@ static inline Value prim_cdr(const Value *a) {
     }
     return a[0].tag == NIL ? nil() : rest(a[0]);
 }
+static inline int equal_values(Value left, Value right) {
+    for (;;) {
+        if (truth(prim_eql((Value[]){left, right}))) return 1;
+        if (left.tag == STR && right.tag == STR)
+            return strcmp(left.as.string, right.as.string) == 0;
+        if ((left.tag != PAIR && left.tag != TYPED_LIST) ||
+            (right.tag != PAIR && right.tag != TYPED_LIST)) return 0;
+        if (!equal_values(prim_car(&left), prim_car(&right))) return 0;
+        left = prim_cdr(&left);
+        right = prim_cdr(&right);
+    }
+}
+static inline Value prim_equal(const Value *a) {
+    return boolean(equal_values(a[0], a[1]));
+}
 typedef struct ListPosition ListPosition;
 struct ListPosition { const ListPosition *parent; size_t index; };
 
@@ -446,7 +470,9 @@ static inline _Noreturn void checked_list_error(const ListPosition *position, co
     exit(1);
 }
 
+typedef struct WordPair *(*WordPairConstructor)(uint64_t, struct WordPair *, uint64_t);
 static inline struct WordPair *copy_checked_list(Value list, uint64_t type,
+                                                WordPairConstructor make_pair,
                                                   const ListPosition *position) {
     struct WordPair *result = NULL;
     struct WordPair **tail = &result;
@@ -478,12 +504,11 @@ static inline struct WordPair *copy_checked_list(Value list, uint64_t type,
             word = (uintptr_t)value.as.string;
             break;
         case WORD_LIST:
-            word = (uintptr_t)copy_checked_list(value, type / WORD_TYPE_BASE, &element);
+            word = (uintptr_t)copy_checked_list(value, type / WORD_TYPE_BASE, make_pair, &element);
             break;
         default: fail("invalid checked-list element type");
         }
-        struct WordPair *node = allocate(sizeof(*node));
-        *node = (struct WordPair){word, NULL};
+        struct WordPair *node = make_pair(word, NULL, type);
         *tail = node;
         tail = &node->tail;
         list = prim_cdr(&list);
@@ -645,7 +670,7 @@ static inline Value lookup_builtin(const char *name);
  X("+", add, 2, INT, INT, INT) X("-", sub, 2, INT, INT, INT) \
  X("*", mul, 2, INT, INT, INT) X("/", div, 2, INT, INT, INT) \
  X("<", lt, 2, INT, INT, BOOL) X("=", num_eq, 2, INT, INT, BOOL) \
- X("eql", eql, 2, ANY, ANY, BOOL) \
+ X("eql", eql, 2, ANY, ANY, BOOL) X("equal", equal, 2, ANY, ANY, BOOL) \
  X("cons", cons, 2, ANY, LIST, PAIR) X("car", car, 1, LIST, ANY, ANY) \
  X("cdr", cdr, 1, LIST, ANY, LIST) X("null", null, 1, ANY, ANY, BOOL) \
  X("consp", consp, 1, ANY, ANY, BOOL) X("symbolp", symbolp, 1, ANY, ANY, BOOL) \

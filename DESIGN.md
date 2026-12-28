@@ -60,3 +60,42 @@ and runtime helpers use the platform C convention.
 Integer arithmetic lowers through LLVM signed overflow intrinsics. Overflow
 branches call the runtime error handler. Tagged source values and list
 storage are still arena allocated.
+
+## Reference counting
+
+Lists, strings, closures, and heap values inside `sexp` are counted.
+Integers, booleans, symbols, and constants are uncounted. Counts are
+non-atomic because Norn has no threads.
+
+The callee owns every argument and releases it. A caller forwards its own
+reference at last use. It retains a value before passing it if it still
+needs an independent reference. Before a tail call the caller releases
+everything it owns except references transferred to the callee. No cleanup
+runs after a tail call. Releasing long or deeply nested data uses constant
+call stack space.
+
+A captured variable that is also assigned cannot hold a function, a
+`sexp`, or a type that can contain either. The diagnostic identifies the
+binding and suggests passing the changing value explicitly or using a
+type that cannot form a cycle. A local recursive function cannot own a
+counted reference to itself.
+
+Cancel matched retains and releases when the compiler can prove the
+reference stays live. Reuse a uniquely owned list cell when it can supply
+the next cell without changing a shared value.
+
+Debug builds account for live objects and detect double frees and reads of
+freed objects. Tests require zero live counted objects at exit, including
+error paths, macros, `apply`, closures, and shared lists. Stress tests cover
+a ten-million-node list and 100 million allocating tail calls in constant
+memory.
+
+### Integers in mixed data
+
+Typed fixnums are plain 64-bit words and are never boxed or counted.
+A `sexp` integer that fits beside its tag is stored inline, with no
+allocation or count. Larger integers use immutable counted boxes that
+follow the same ownership rules as other counted values. Extraction copies
+out the integer and releases the box at last use. The representation is
+unobservable through `eq`, `eql`, `equal`, printing, and predicates. Debug
+builds count live integer boxes.
