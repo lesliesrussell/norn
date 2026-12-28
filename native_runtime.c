@@ -18,7 +18,7 @@ static void remove_temps(void);
    by exiting the process. Production gives malloc the payload size. */
 enum ManagedKind {
     MANAGED_INTEGER, MANAGED_STRING, MANAGED_MIXED_PAIR, MANAGED_TYPED_PAIR,
-    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_KIND_COUNT
+    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_ARRAY, MANAGED_KIND_COUNT
 };
 #ifdef NORN_RC_DEBUG
 static size_t live_objects[MANAGED_KIND_COUNT];
@@ -864,6 +864,71 @@ static void release_global_reference(uint64_t value, int kind) {
     }
 }
 
+typedef struct NativeArray {
+    uint64_t length;
+    int element_kind;
+    uint64_t items[];
+} NativeArray;
+_Static_assert(offsetof(NativeArray, items) == 16, "LLVM array layout");
+
+typedef struct ArrayOwner ArrayOwner;
+struct ArrayOwner {
+    NativeArray *value;
+    ArrayOwner *next, **previous;
+};
+_Static_assert(sizeof(ArrayOwner) == 24, "LLVM array owner layout");
+static ArrayOwner *array_owners;
+
+static void retain_array_element(uint64_t value, int kind) {
+    switch (kind) {
+    case 0: nr_sexp_retain((Value *)(uintptr_t)value); break;
+    case 1: nr_word_list_retain((struct WordPair *)(uintptr_t)value); break;
+    case 2: nr_closure_retain((struct Function *)(uintptr_t)value); break;
+    case 3: nr_retain_string((const char *)(uintptr_t)value); break;
+    case 4: nr_mixed_list_retain((struct Pair *)(uintptr_t)value); break;
+    }
+}
+
+NativeArray *nr_array_new(int64_t length, uint64_t initializer, int kind) {
+    if (length < 0 || (uint64_t)length > (SIZE_MAX - sizeof(NativeArray)) / sizeof(uint64_t))
+        fail("invalid array length. Use a nonnegative length that fits in memory");
+    register_managed_cleanup();
+    NativeArray *array = allocate_managed(sizeof(*array) + (size_t)length * sizeof(uint64_t),
+                                          MANAGED_ARRAY);
+    array->length = (uint64_t)length;
+    array->element_kind = kind;
+    for (uint64_t i = 0; i < array->length; ++i) {
+        if (i && kind >= 0) retain_array_element(initializer, kind);
+        array->items[i] = initializer;
+    }
+    if (!length) release_global_reference(initializer, kind);
+    return array;
+}
+
+void nr_array_drop(NativeArray *array) {
+    if (!array) return;
+    if (array->element_kind >= 0)
+        for (uint64_t i = 0; i < array->length; ++i)
+            release_global_reference(array->items[i], array->element_kind);
+    free_managed(array);
+}
+
+void nr_array_own(ArrayOwner *owner, NativeArray *array) {
+    *owner = (ArrayOwner){array, array_owners, &array_owners};
+    if (array_owners) array_owners->previous = &owner->next;
+    array_owners = owner;
+}
+
+void nr_array_drop_owner(ArrayOwner *owner) {
+    *owner->previous = owner->next;
+    if (owner->next) owner->next->previous = owner->previous;
+    nr_array_drop(owner->value);
+}
+
+_Noreturn void nr_array_bounds(void) {
+    fail("array index out of bounds. Use an index from zero through length minus one");
+}
+
 void nr_store_reference_global(uint64_t *address, _Bool *ready, uint64_t value,
                                int kind) {
     if (*ready) {
@@ -880,6 +945,10 @@ void nr_store_reference_global(uint64_t *address, _Bool *ready, uint64_t value,
 }
 
 static void release_managed_storage(void) {
+#ifdef NORN_RC_DEBUG
+    if (array_owners || live_objects[MANAGED_ARRAY])
+        abort();
+#endif
     while (global_roots) {
         GlobalRoot *root = global_roots;
         global_roots = root->next;
@@ -910,6 +979,13 @@ static void release_managed_storage(void) {
 }
 
 static _Noreturn void norn_exit(int status) {
+    while (array_owners) nr_array_drop_owner(array_owners);
+#ifdef NORN_RC_DEBUG
+    if (live_objects[MANAGED_ARRAY]) {
+        fprintf(stderr, "norn: %zu live arrays after error cleanup\n", live_objects[MANAGED_ARRAY]);
+        abort();
+    }
+#endif
     /* All remaining references belong to frames that will never resume.
        Free each allocation once without traversing edges into freed data. */
 #ifdef NORN_RC_DEBUG
@@ -1152,7 +1228,7 @@ static const char *skip_abi_type(const char *type) {
     switch (*type++) {
     case 'i': case 'b': case 's': case 't': case 'L': case 'x': case 'F':
         return type;
-    case 'l': case 'r': return skip_abi_type(type);
+    case 'l': case 'r': case 'a': case 'm': case 'o': return skip_abi_type(type);
     case 'f':
         if (*type++ != '(') fail("invalid function signature");
         while (*type != ')') type = skip_abi_type(type);

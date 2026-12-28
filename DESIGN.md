@@ -123,3 +123,57 @@ allocations and check outstanding references. Production keeps separate
 bounded free lists for 24-byte runtime cells and 112-byte syntax cells.
 Typed and mixed runtime lists share the 24-byte free list. Only cells
 whose count reached zero enter a free list.
+
+## Owned arrays
+
+An `(array-of T)` is a mutable contiguous array with exactly one owner.
+Each element is a machine word in the representation of `T`. A fixnum
+uses a plain signed 64-bit word. Reference-counted elements are retained
+by the array and released when replaced or when the array is destroyed.
+An array cannot be an element type and cannot appear inside a list, a
+`sexp`, or a closure.
+
+`(make-array size :element-type 'fixnum :initial-element value)`
+creates an owner. The element type is a literal type specifier.
+Fixnums default to zero if the initializer is omitted. Other element
+types require an initializer. Construction evaluates the size and
+initializer once and checks the size before allocation. `length`
+returns the fixed length. `(aref array index)` reads an element and
+`(setf (aref array index) value)` replaces one. Both reject negative
+indices and indices at or beyond the length. Reading a reference-counted
+element obtains a reference independent of the array.
+
+An array parameter is a read-only borrow by default. A parameter written
+`(mut a)` receives an exclusive mutable borrow, and `(move a)` receives
+ownership. Corresponding function parameter types are
+`(array-of T)`, `(mut (array-of T))`, and `(move (array-of T))`.
+Callers mark the actual argument with `mut` or `move` when required.
+These signatures match exactly, including through function values.
+
+A `let*` initializer or function return transfers an array owner.
+Using a binding after it transfers its array is a compile-time error.
+A borrow cannot be returned, stored, captured, or moved. A mutable borrow
+excludes every other use of its owner for the duration of the borrow,
+including conflicting call arguments. Shared read-only borrows may
+coexist.
+
+A tail call may forward a received borrow or transfer an owner. A tail
+call cannot borrow a local owner. Move the owner into a consuming
+parameter, or call the borrowing function outside tail position so the
+owner stays live. Every owned array is released on scope exit and on
+early exit. Cleanup for a tail call occurs before the jump, after its
+argument values have been computed.
+
+Owned bindings are lexical. Assigning an array into another binding or a
+global is rejected. A loop may allocate and consume arrays within an
+iteration. An array already in scope at loop entry must still be owned
+on any path that jumps back to the next iteration.
+
+The compiler tracks an owned array's address separately from its cleanup
+slot. The address is immutable, even when the elements change. Fixed
+stack slots are allocated once per function invocation and reused across
+local jumps. The length of a freshly constructed array is the checked
+constructor length. For an array parameter, the compiler reads the
+length once. LLVM may use those values to prove an access is in bounds.
+A runtime cleanup chain links active slots so fatal errors drop
+their arrays, including an argument prepared for a call that never starts.

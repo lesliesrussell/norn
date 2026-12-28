@@ -713,3 +713,23 @@ fi
 (ulimit -s 256; "$tmp/jump-loops") > "$tmp/actual"
 printf '%s\n' '(done 2 1 0 "c" b a)' 1000000 > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
+
+. tests/array-rejections.sh
+./nornc tests/owned-arrays.norn -o "$tmp/owned-arrays.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/owned-arrays.o" "$tmp/debug-runtime.o" -o "$tmp/owned-arrays"
+printf '%s\n' '"dynamic"' | "$tmp/owned-arrays" > "$tmp/actual"
+printf '%s\n' 10 9 '"dynamic"' -9223372036854775808 9 5 100000 > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
+./nornc tests/array-bounds.norn -o "$tmp/array-bounds.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/array-bounds.o" "$tmp/debug-runtime.o" -o "$tmp/array-bounds"
+for mode in 1 2 3; do
+    for index in -1 2; do
+        status=0
+        printf '%s\n' "$mode" "$index" | "$tmp/array-bounds" > "$tmp/actual" 2> "$tmp/error" || status=$?
+        test "$status" = 1
+        test ! -s "$tmp/actual"
+        grep -F 'array index out of bounds' "$tmp/error" >/dev/null
+    done
+done
+printf '%s\n' 'Owned arrays, borrowing, bounds and cleanup passed.'

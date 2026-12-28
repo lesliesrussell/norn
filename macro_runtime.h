@@ -498,7 +498,9 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
         Value *tail = &expanded;
         for (size_t i = 0; args.tag == PAIR; args = rest(args), ++i) {
             Value item = first(args);
-            *tail = cons(i % 2 ? expand_form(item, context, depth + 1) : item, nil());
+            int array_place = word(op, "setf") && starts(item, "aref");
+            *tail = cons((i % 2 || array_place) ? expand_form(item, context, depth + 1) : item,
+                         nil());
             tail = &tail->as.pair->rest;
         }
         return at_line(cons(op, expanded), line);

@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Compare native arm64 Norn with plain and checked C at -O3."""
+import os
+from pathlib import Path
+import statistics
+import subprocess
+
+os.chdir(Path(__file__).resolve().parents[2])
+build = Path("build/array-benchmark")
+build.mkdir(parents=True, exist_ok=True)
+cc = [os.environ.get("CC", "cc"), "-arch", "arm64", "-O3"]
+driver = "benchmarks/audit/driver.c"
+source = "benchmarks/arrays/kernels"
+ir = subprocess.check_output(["./nornc", source + ".norn"], text=True)
+runtime = build / "runtime.c"
+runtime.write_text('#define main norn_unused_main\n#include "native_runtime.c"\n')
+obj = build / "runtime.o"
+subprocess.run([*cc, "-std=c17", "-I.", "-Ibuild", "-c", runtime, "-o", obj], check=True)
+
+cases = [
+    ("sum", 5, 100000, 5000050000),
+    ("sort", 6, 192, sum(i * i for i in range(1, 193))),
+    ("matrix", 7, 24, 2 * 24**3),
+]
+for name, function, size, expected in cases:
+    path = build / (name + ".ll")
+    path.write_text(ir + f"""
+define void @prepare() {{
+    call void @norn_entry(ptr null)
+    ret void
+}}
+define i64 @compute(i64 %input) {{
+    %answer = call tailcc i64 @norn_function_{function}(ptr null, i64 %input)
+    ret i64 %answer
+}}
+""")
+    compiled = build / (name + ".o")
+    subprocess.run([*cc, "-Wno-override-module", "-x", "ir", "-c", path, "-o", compiled], check=True)
+    programs = {label: build / f"{name}-{label}" for label in ("norn", "plain", "checked")}
+    subprocess.run([*cc, driver, compiled, obj, "-o", programs["norn"]], check=True)
+    for label in ("plain", "checked"):
+        flags = ["-DCHECKED"] if label == "checked" else []
+        subprocess.run([*cc, f"-DARRAY_{name.upper()}", *flags, driver,
+                        source + ".c", "-o", programs[label]], check=True)
+    print(name, "executable bytes", {label: program.stat().st_size
+                                    for label, program in programs.items()}, flush=True)
+    samples = {label: [] for label in programs}
+    memory = {label: [] for label in programs}
+    for round_number in range(10):
+        labels = list(programs)
+        offset = round_number % len(labels)
+        for label in labels[offset:] + labels[:offset]:
+            with subprocess.Popen([programs[label], str(size), str(expected)],
+                                  stdout=subprocess.PIPE, text=True) as child:
+                _, status, usage = os.wait4(child.pid, 0)
+                child.returncode = os.waitstatus_to_exitcode(status)
+                if child.returncode:
+                    raise subprocess.CalledProcessError(child.returncode, child.args)
+                result = child.stdout.read().strip()
+            elapsed, _, micros = result.split()
+            if float(elapsed) < 1.0:
+                raise RuntimeError(f"{name} {label} stopped before one second")
+            samples[label].append(float(micros))
+            memory[label].append(usage.ru_maxrss)
+            print(name, size, expected, round_number + 1, label, result, usage.ru_maxrss, flush=True)
+    medians = {label: statistics.median(values) for label, values in samples.items()}
+    print(name, "median microseconds", medians,
+          "relative to checked C", medians["norn"] / medians["checked"], flush=True)
+    print(name, "median peak RSS bytes", {label: statistics.median(values)
+                                        for label, values in memory.items()}, flush=True)
