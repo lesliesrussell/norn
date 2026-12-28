@@ -8,6 +8,11 @@ cd "$root"
 export NORN_CC="${CC:-cc}"
 export NORN_ARCH="${NORN_ARCH:-$(uname -m)}"
 
+if grep -in 'arena' nornc.c bootstrap.norn native_runtime.c norn_runtime.h macro_runtime.h benchmarks/audit/run.py; then
+    echo 'found an arena in compiler or runtime sources' >&2
+    exit 1
+fi
+
 link_program() {
     "$NORN_CC" -arch "$NORN_ARCH" "$1" build/norn-runtime.o -o "$2"
 }

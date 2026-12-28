@@ -58,14 +58,17 @@ indirect edges and calls between different parameter counts. C entry points
 and runtime helpers use the platform C convention.
 
 Integer arithmetic lowers through LLVM signed overflow intrinsics. Overflow
-branches call the runtime error handler. Tagged source values and list
-storage are still arena allocated.
+branches call the runtime error handler. Lists, closures, and tagged heap
+values use the reference rules below.
 
 ## Reference counting
 
 Lists, strings, closures, and heap values inside `sexp` are counted.
 Integers, booleans, symbols, and constants are uncounted. Counts are
-non-atomic because Norn has no threads.
+non-atomic because Norn has no threads. Quoted literals and named function
+descriptors are immutable program constants. Symbols are interned until
+process exit. Macro expansion owns its temporary construction references
+until it transfers the result.
 
 The callee owns every argument and releases it. A caller forwards its own
 reference at last use. It retains a value before passing it if it still

@@ -18,13 +18,13 @@ build/norn_core_macros.h: core-macros.norn | build
 
 norn_headers = norn_runtime.h macro_runtime.h build/norn_core_macros.h
 
-build/norn-seed: nornc.c $(norn_headers) | build
+build/norn-seed: nornc.c native_runtime.c $(norn_headers) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c17 -Ibuild $< $(LDFLAGS) -o $@
 
 build/norn-seed-emitter.c: bootstrap.norn build/norn-seed
 	./build/norn-seed $< > $@
 
-build/norn-seed-emitter: build/norn-seed-emitter.c $(norn_headers)
+build/norn-seed-emitter: build/norn-seed-emitter.c native_runtime.c $(norn_headers)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c17 -I. -Ibuild $< $(LDFLAGS) -o $@
 
 build/norn-stage1.ll: bootstrap.norn build/norn-seed-emitter

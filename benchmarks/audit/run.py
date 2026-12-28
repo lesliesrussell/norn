@@ -23,7 +23,7 @@ def build():
     runtime_source = OUT / "llvm-runtime.c"
     runtime_source.write_text(
         '#define main norn_unused_main\n#include "native_runtime.c"\n'
-        '#undef main\nvoid cleanup(void) { release_arena(); }\n'
+        '#undef main\nvoid cleanup(void) {}\n'
     )
     runtime = OUT / "llvm-runtime.o"
     command(*arch, *CFLAGS, "-I.", "-Ibuild", "-c", runtime_source, "-o", runtime)

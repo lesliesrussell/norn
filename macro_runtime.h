@@ -6,23 +6,17 @@
 typedef struct EvalBinding EvalBinding;
 typedef struct EvalDefinition EvalDefinition;
 typedef struct MacroContext MacroContext;
-#ifdef NORN_NATIVE_RUNTIME
 typedef struct EvalFlags {
     size_t references;
     int captured, assigned;
 } EvalFlags;
-#endif
 
 struct EvalBinding {
     const char *name;
     Value value;
     EvalBinding *next;
-#ifdef NORN_NATIVE_RUNTIME
     EvalBinding *temporary_next;
     EvalFlags *flags;
-#else
-    int captured, assigned;
-#endif
 };
 struct EvalDefinition {
     const char *name;
@@ -43,27 +37,20 @@ struct EvalFunction {
     MacroContext *context;
 };
 
-#ifdef NORN_NATIVE_RUNTIME
 static void *allocate_macro_data(size_t size);
 static void free_macro_data(void *ptr);
 static void retain_value(Value value);
 static void release_value(Value value);
 static Value native_macro_closure(Value args, EvalBinding *env, MacroContext *context);
 static EvalBinding *native_macro_binding(EvalBinding *env, const char *name, Value value);
-#else
-#define allocate_macro_data allocate
-#endif
 
 static inline void set_definition_value(EvalDefinition *definition, Value value) {
-#ifdef NORN_NATIVE_RUNTIME
     retain_value(value);
     release_value(definition->value);
-#endif
     definition->value = value;
 }
 
 static inline void destroy_macro_context(MacroContext *context) {
-#ifdef NORN_NATIVE_RUNTIME
     if (!context) return;
     EvalDefinition *tables[] = {context->macros, context->functions, context->variables};
     for (size_t i = 0; i < sizeof(tables) / sizeof(*tables); ++i) {
@@ -76,9 +63,6 @@ static inline void destroy_macro_context(MacroContext *context) {
         }
     }
     free_macro_data(context);
-#else
-    (void)context;
-#endif
 }
 
 static MacroContext *active_macros, *installed_macros;
@@ -182,10 +166,8 @@ static inline EvalDefinition *define_eval(EvalDefinition **table, Value form) {
         *definition = (EvalDefinition){.name = name, .next = *table};
         *table = definition;
     }
-#ifdef NORN_NATIVE_RUNTIME
     retain_value(form);
     release_value(definition->form);
-#endif
     definition->form = form;
     set_definition_value(definition, (Value){.tag = UNSET});
     return definition;
@@ -193,15 +175,7 @@ static inline EvalDefinition *define_eval(EvalDefinition **table, Value form) {
 static inline Value eval_closure(Value args, EvalBinding *env, MacroContext *context) {
     if (args.tag != PAIR || (first(args).tag != NIL && first(args).tag != PAIR))
         macro_fail(args, "expected a parameter list", "use a list of parameter names");
-#ifdef NORN_NATIVE_RUNTIME
     return native_macro_closure(args, env, context);
-#else
-    struct EvalFunction *code = allocate(sizeof(*code));
-    *code = (struct EvalFunction){first(args), rest(args), env, context};
-    struct Function *function = allocate(sizeof(*function));
-    *function = (struct Function){.interpreted = code};
-    return (Value){.tag = FN, .as.function = function};
-#endif
 }
 static inline void register_macro(MacroContext *context, Value form) {
     EvalDefinition *definition = define_eval(&context->macros, form);
@@ -237,13 +211,7 @@ static inline MacroContext *macro_context(int compiling) {
     return context;
 }
 static inline EvalBinding *bind_eval(EvalBinding *env, Value name, Value value) {
-#ifdef NORN_NATIVE_RUNTIME
     return native_macro_binding(env, eval_name(name), value);
-#else
-    EvalBinding *binding = allocate(sizeof(*binding));
-    *binding = (EvalBinding){.name = eval_name(name), .value = value, .next = env};
-    return binding;
-#endif
 }
 static Value eval_form(Value form, EvalBinding *env, MacroContext *context);
 static Value macroexpand_in(Value form, MacroContext *context);
@@ -322,15 +290,9 @@ static inline Value *eval_variable(Value name, EvalBinding *env, MacroContext *c
     for (; env; env = env->next) {
         if (env == context->enclosing_env) captured = 1;
         if (strcmp(text, env->name) != 0) continue;
-#ifdef NORN_NATIVE_RUNTIME
         env->flags->captured |= captured;
         env->flags->assigned |= !reading;
         int invalid = env->flags->captured && env->flags->assigned;
-#else
-        env->captured |= captured;
-        env->assigned |= !reading;
-        int invalid = env->captured && env->assigned;
-#endif
         if (invalid) {
             size_t line = form_line(name);
             fprintf(stderr, "%s:%zu: captured mutable macro binding %s has type sexp\n",
@@ -411,10 +373,8 @@ static Value eval_step(Value form, EvalBinding *env, MacroContext *context) {
             result = eval_form(first(rest(args)), env, context);
             if (global) set_definition_value(global, result);
             else {
-#ifdef NORN_NATIVE_RUNTIME
                 retain_value(result);
                 release_value(*target);
-#endif
                 *target = result;
             }
         }
@@ -587,11 +547,11 @@ static inline Value prim_macro_error(const Value *a) {
 }
 static inline Value prim_gensym(const Value *a) {
     (void)a;
-    char *name = allocate(40);
+    char name[40];
     if (active_macros && active_macros->compiling)
         snprintf(name, 40, "\001G%lu", ++active_macros->serial);
     else snprintf(name, 40, "\001R%lu", ++runtime_gensyms);
-    return symbol(name);
+    return symbol(intern_symbol(name));
 }
 
 #endif

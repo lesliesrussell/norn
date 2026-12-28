@@ -15,14 +15,6 @@
 #define NORN_EXIT exit
 #endif
 
-typedef struct ArenaBlock ArenaBlock;
-struct ArenaBlock {
-    ArenaBlock *next;
-    size_t used, capacity;
-    max_align_t data[];
-};
-static ArenaBlock *arena;
-
 static const char *source_filename = "<stdin>";
 static size_t source_line;
 static const char *source_function;
@@ -35,30 +27,6 @@ static inline _Noreturn void fail(const char *message) {
         fputs("help: check the arguments and predicates in the macro body\n", stderr);
     } else fprintf(stderr, "norn: %s\n", message);
     NORN_EXIT(1);
-}
-
-static inline void *allocate(size_t size) {
-    const size_t align = _Alignof(max_align_t);
-    if (size > SIZE_MAX - sizeof(ArenaBlock) - align) fail("allocation too large");
-    size = (size + align - 1) / align * align;
-    if (!arena || size > arena->capacity - arena->used) {
-        size_t capacity = size > 65536 ? size : 65536;
-        ArenaBlock *block = malloc(sizeof(*block) + capacity);
-        if (!block) fail("out of memory");
-        *block = (ArenaBlock){arena, 0, capacity};
-        arena = block;
-    }
-    void *result = (char *)arena->data + arena->used;
-    arena->used += size;
-    return result;
-}
-
-static inline void release_arena(void) {
-    while (arena) {
-        ArenaBlock *next = arena->next;
-        free(arena);
-        arena = next;
-    }
 }
 
 typedef struct Value Value;
@@ -78,24 +46,18 @@ struct Value {
         struct Function *function;
     } as;
     size_t source_line;
-#ifdef NORN_NATIVE_RUNTIME
     void *integer_owner;
-#endif
 };
 struct Pair {
     Value first, rest;
-#ifdef NORN_NATIVE_RUNTIME
     size_t references;
     struct Pair *next;
     Value as_sexp;
-#endif
 };
 struct TypedList {
     struct WordPair *head;
     uint64_t element_type;
-#ifdef NORN_NATIVE_RUNTIME
     Value as_sexp;
-#endif
 };
 struct WordPair {
     uint64_t head;
@@ -103,9 +65,7 @@ struct WordPair {
     uint64_t element_type;
     size_t references;
     struct WordPair *pending;
-#ifdef NORN_NATIVE_RUNTIME
     struct TypedList view;
-#endif
 };
 enum WordType { WORD_INT = 1, WORD_BOOL, WORD_SYMBOL, WORD_STRING, WORD_LIST };
 static const uint64_t WORD_TYPE_BASE = 8;
@@ -122,17 +82,14 @@ struct Function {
     struct Function *pending;
     const char *signature;
     struct EvalFunction *interpreted;
-#ifdef NORN_NATIVE_RUNTIME
     Value as_sexp;
     struct Function *build_next;
-#endif
 };
-struct Env { int id; Value value; Env *outer; };
+struct Env { int id; Value value; Env *outer, *temporary_next; };
 
 static inline Value nil(void) { return (Value){.tag = NIL}; }
 static inline Value integer(int64_t n) { return (Value){.tag = INT, .as.integer = n}; }
 static inline Value symbol(const char *s) { return (Value){.tag = SYM, .as.symbol = s}; }
-#ifdef NORN_NATIVE_RUNTIME
 enum { STRING_BOX_TAG = 4 };
 typedef struct StringBox StringBox;
 struct StringBox {
@@ -145,25 +102,16 @@ static inline StringBox *string_box_word(const char *word) {
     uintptr_t bits = (uintptr_t)word;
     return (bits & 7) == STRING_BOX_TAG ? (StringBox *)(bits & ~(uintptr_t)7) : NULL;
 }
-#endif
 static inline const char *string_text(const char *word) {
-#ifdef NORN_NATIVE_RUNTIME
     StringBox *box = string_box_word(word);
     if (box) return box->text;
-#endif
     return word;
 }
 static inline Value string(const char *s) { return (Value){.tag = STR, .as.string = s}; }
-#ifdef NORN_NATIVE_RUNTIME
 static struct Pair *new_interpreted_pair(void);
-#endif
 static inline Value cons(Value first, Value rest) {
     if (rest.tag != NIL && rest.tag != PAIR && rest.tag != TYPED_LIST) fail("cons expects a list tail");
-#ifdef NORN_NATIVE_RUNTIME
     struct Pair *p = new_interpreted_pair();
-#else
-    struct Pair *p = allocate(sizeof(*p));
-#endif
     p->first = first;
     p->rest = rest;
     return (Value){.tag = PAIR, .as.pair = p};
@@ -186,13 +134,8 @@ static inline int truth(Value v) {
 static inline Value boolean(int value) { return value ? symbol("t") : nil(); }
 static inline Value typed_list(struct WordPair *head, uint64_t element_type) {
     if (!head) return nil();
-#ifdef NORN_NATIVE_RUNTIME
     (void)element_type;
     struct TypedList *view = &head->view;
-#else
-    struct TypedList *view = allocate(sizeof(*view));
-    *view = (struct TypedList){head, element_type};
-#endif
     return (Value){.tag = TYPED_LIST, .as.typed_list = view};
 }
 static inline Value unpack_word(uint64_t bits, uint64_t type) {
@@ -205,11 +148,10 @@ static inline Value unpack_word(uint64_t bits, uint64_t type) {
     default: fail("invalid word type");
     }
 }
-static inline Env *bind(Env *outer, int id, Value value) {
-    Env *env = allocate(sizeof(*env));
-    *env = (Env){id, value, outer};
-    return env;
-}
+#ifdef NORN_C_BOOTSTRAP
+static inline Env *bind(Env *outer, int id, Value value);
+static inline Value closure(size_t arity, Body body, Env *env);
+#endif
 static inline Value *slot(Env *env, int id) {
     for (; env; env = env->outer) if (env->id == id) return &env->value;
     fail("missing lexical binding");
@@ -218,11 +160,6 @@ static inline Value lookup(Env *env, int id) { return *slot(env, id); }
 static inline Value global(Value v) {
     if (v.tag == UNSET) fail("global used before initialization");
     return v;
-}
-static inline Value closure(size_t arity, Body body, Env *env) {
-    struct Function *f = allocate(sizeof(*f));
-    *f = (struct Function){.arity = arity, .body = body, .env = env};
-    return (Value){.tag = FN, .as.function = f};
 }
 static inline Value apply(Value v, size_t argc, const Value *argv) {
     if (v.tag != FN) fail("application expects a function");
@@ -236,7 +173,6 @@ typedef struct {
     FILE *file;
     int ch;
     size_t line;
-    const char *(*wrap_string)(const char *, unsigned);
 } Reader;
 static inline void advance(Reader *r) {
     if (r->ch == '\n') ++r->line;
@@ -266,6 +202,8 @@ static inline int integer_token(const char *token) {
     while (isdigit(*end)) ++end;
     return end != digits && *end == 0;
 }
+static const char *intern_symbol(const char *name);
+static const char *read_counted_string(const char *text);
 static inline Value read_form(Reader *r, unsigned depth) {
     if (depth > 1024) read_error(r, "source nesting too deep");
     whitespace(r);
@@ -314,60 +252,66 @@ static inline Value read_form(Reader *r, unsigned depth) {
     if (r->ch == '"') {
         advance(r);
         size_t size = 0, capacity = 32;
-        char *text = r->wrap_string ? malloc(capacity) : allocate(capacity);
+        char *text = malloc(capacity);
         if (!text) fail("out of memory");
         while (r->ch != '"') {
             if (r->ch == '\\') advance(r);
             if (r->ch == EOF || r->ch == 0) {
-                if (r->wrap_string) free(text);
+                free(text);
                 read_error(r, "unterminated string");
             }
             if (size == capacity - 1) {
                 if (capacity > SIZE_MAX / 2) {
-                    if (r->wrap_string) free(text);
+                    free(text);
                     fail("string too long");
                 }
                 capacity *= 2;
-                if (r->wrap_string) {
-                    char *next = realloc(text, capacity);
-                    if (!next) {
-                        free(text);
-                        fail("out of memory");
-                    }
-                    text = next;
-                } else {
-                    char *next = allocate(capacity);
-                    memcpy(next, text, size);
-                    text = next;
+                char *next = realloc(text, capacity);
+                if (!next) {
+                    free(text);
+                    fail("out of memory");
                 }
+                text = next;
             }
             text[size++] = (char)r->ch;
             advance(r);
         }
         advance(r);
         text[size] = 0;
-        Value value = string(r->wrap_string ? r->wrap_string(text, depth) : text);
-        if (r->wrap_string) free(text);
+        Value value = string(read_counted_string(text));
+        free(text);
         value.source_line = start_line;
         return value;
     }
     int escaped = r->ch == '|';
     if (escaped) advance(r);
     size_t length = 0, capacity = 32;
-    char *token = allocate(capacity);
+    char *token = malloc(capacity);
+    if (!token) fail("out of memory");
     while (escaped ? r->ch != '|' : !delimiter(r->ch)) {
-        if (r->ch == EOF) read_error(r, "unterminated escaped symbol");
-        if (r->ch == 0 || r->ch == 1) read_error(r, "reserved control byte in source");
+        if (r->ch == EOF || r->ch == 0 || r->ch == 1) {
+            free(token);
+            read_error(r, r->ch == EOF ? "unterminated escaped symbol" : "reserved control byte in source");
+        }
         if (length == capacity - 1) {
-            if (capacity > SIZE_MAX / 2) fail("token too large");
+            if (capacity > SIZE_MAX / 2) {
+                free(token);
+                fail("token too large");
+            }
             capacity *= 2;
-            char *larger = allocate(capacity);
-            memcpy(larger, token, length);
+            char *larger = realloc(token, capacity);
+            if (!larger) {
+                free(token);
+                fail("out of memory");
+            }
             token = larger;
         }
         if (escaped && r->ch == '\\') {
             advance(r);
-            if (r->ch == EOF || r->ch == 0 || r->ch == 1) read_error(r, "invalid symbol escape");
+            if (r->ch == EOF || r->ch == 0 || r->ch == 1) {
+                free(token);
+                read_error(r, "invalid symbol escape");
+            }
         }
         token[length++] = (char)(escaped ? r->ch : tolower(r->ch));
         advance(r);
@@ -376,17 +320,23 @@ static inline Value read_form(Reader *r, unsigned depth) {
     if (escaped) advance(r);
     Value atom;
     if (strcmp(token, "nil") == 0) atom = nil();
-    else if (escaped) atom = symbol(token);
-    else if (strcmp(token, ".") == 0) read_error(r, "dotted lists are unsupported");
-    else if (!integer_token(token)) atom = symbol(token);
+    else if (escaped) atom = symbol(intern_symbol(token));
+    else if (strcmp(token, ".") == 0) {
+        free(token);
+        read_error(r, "dotted lists are unsupported");
+    }
+    else if (!integer_token(token)) atom = symbol(intern_symbol(token));
     else {
         errno = 0;
         intmax_t n = strtoimax(token, NULL, 10);
-        if (errno == ERANGE || n < INT64_MIN || n > INT64_MAX)
+        if (errno == ERANGE || n < INT64_MIN || n > INT64_MAX) {
+            free(token);
             read_error(r, "integer out of range");
+        }
         atom = integer((int64_t)n);
     }
     atom.source_line = start_line;
+    free(token);
     return atom;
 }
 
@@ -631,15 +581,14 @@ static inline Value prim_string_eq(const Value *a) {
 }
 static inline Value prim_integerp(const Value *a) { return boolean(a[0].tag == INT); }
 static inline Value prim_end(const Value *a) { return boolean(a[0].tag == END); }
-static inline Value read_input(const char *(*wrap_string)(const char *, unsigned)) {
+static inline Value read_input(void) {
     static Reader r = {.ch = ' ', .line = 1};
     if (!r.file) r.file = stdin;
-    r.wrap_string = wrap_string;
     return read_form(&r, 0);
 }
 static inline Value prim_read(const Value *a) {
     (void)a;
-    return read_input(NULL);
+    return read_input();
 }
 static inline Value prim_print(const Value *a) { print_value(a[0]); return a[0]; }
 static inline Value prim_newline(const Value *a) { (void)a; putchar('\n'); return nil(); }
@@ -800,7 +749,8 @@ static inline Value lookup_builtin(const char *name);
 static inline Value lookup_builtin(const char *name) {
 #define MATCH(text, id, count, a, b, result) \
     if (strcmp(name, text) == 0) { \
-        static struct Function f = {.arity = count, .primitive = prim_##id}; \
+        static struct Function f = {.arity = count, .primitive = prim_##id, \
+                                    .as_sexp = {.tag = FN, .as.function = &f}}; \
         return (Value){.tag = FN, .as.function = &f}; \
     }
     NORN_PRIMITIVES(MATCH)

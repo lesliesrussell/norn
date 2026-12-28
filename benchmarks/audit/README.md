@@ -1,5 +1,14 @@
 # Stage 3 benchmark audit
 
+Run the current arm64 audit with `python3 benchmarks/audit/run.py`. The
+Norn list sum consumes the input and releases it during traversal. Its
+separate cleanup phase has no work. The C contiguous and per-node malloc
+versions still time their own cleanup phases independently.
+
+The x86-64 reproduction commands below describe the historical adapter at
+checkpoint `8eb6b4f`. Run them from a checkout of that checkpoint.
+
+
 The original benchmark inputs and kernels were kept fixed. The launch-inclusive
 results in [RESULTS.md](../RESULTS.md) are historical. This audit times the
 kernels in-process.
@@ -25,7 +34,7 @@ The [reference C source](../reference.c) contains all three original C
 algorithms. The [timed C adapter](c-adapter.c) invokes those exact fib and
 arithmetic functions, and splits the original list code into build, sum and
 free without changing its allocation or traversal. The
-[Norn adapter](norn-adapter.c) invokes the original compiled functions through
+Historical Norn adapter (`benchmarks/audit/norn-adapter.c`) invokes the original compiled functions through
 their closure slots. The [driver source](driver.c) defines the timing
 boundaries. The runner prints the full commands in the
 [before](before.txt) and [after](after.txt) logs. To reproduce from the repo:

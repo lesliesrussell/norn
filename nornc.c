@@ -1,4 +1,5 @@
-#include "norn_runtime.h"
+#define NORN_C_BOOTSTRAP
+#include "native_runtime.c"
 
 enum {
     T_NIL = 1 << NIL, T_INT = 1 << INT, T_SYM = 1 << SYM, T_STR = 1 << STR,
@@ -37,7 +38,7 @@ static size_t line;
 
 static _Noreturn void compile_error(const char *message, const char *name) {
     fprintf(stderr, "norn:%zu: %s%s%s\n", line, message, name ? ": " : "", name ? name : "");
-    exit(1);
+    NORN_EXIT(1);
 }
 
 static int named(Value v, const char *name) {
@@ -81,9 +82,17 @@ static Binding *find(Binding *scope, const char *name) {
 
 static Binding *add(Binding *scope, const char *name, Type type) {
     if (next_binding == INT_MAX) compile_error("too many bindings", NULL);
-    Binding *b = allocate(sizeof(*b));
+    Binding *b = bootstrap_record(sizeof(*b));
     *b = (Binding){name, type, next_binding++, scope};
     return b;
+}
+
+static void free_bindings(Binding *scope, Binding *outer) {
+    while (scope != outer) {
+        Binding *binding = scope;
+        scope = scope->next;
+        free_managed(binding);
+    }
 }
 
 static Type primitive_type(const char *name) {
@@ -134,11 +143,6 @@ static void literal(Value v) {
         c_integer(v.as.integer);
         putchar(')');
         break;
-    case STR:
-        fputs("string(", stdout);
-        c_string(v.as.string);
-        putchar(')');
-        break;
     case SYM:
         fputs("symbol(", stdout);
         c_string(v.as.symbol);
@@ -156,6 +160,12 @@ static Expr quoted(Value v) {
         return finish(e);
     }
     Expr e = start(literal_type(v));
+    if (v.tag == STR) {
+        fputs("_Alignas(8) static const char text[] = ", stdout);
+        c_string(string_text(v.as.string));
+        puts("; return string(text);");
+        return finish(e);
+    }
     fputs("return ", stdout);
     literal(v);
     puts(";");
@@ -220,6 +230,7 @@ static Expr compile_fn(Value args, Binding *locals) {
     printf("return e%d(env);\n}\n", body.id);
     Expr e = start(type);
     printf("return closure(%d, body%d, env);\n", type.arity, body.id);
+    free_bindings(scope, locals);
     return finish(e);
 }
 
@@ -236,7 +247,7 @@ static Expr compile_let(Value args, Binding *locals) {
         compile_error("let* expects a binding list", NULL);
     int n = length(bindings);
     typedef struct { int id; Expr initializer; } Init;
-    Init *inits = n ? allocate((size_t)n * sizeof(*inits)) : NULL;
+    Init *inits = n ? bootstrap_record((size_t)n * sizeof(*inits)) : NULL;
     Binding *scope = locals;
     for (int i = 0; i < n; ++i, bindings = rest(bindings)) {
         Value pair = first(bindings);
@@ -256,12 +267,14 @@ static Expr compile_let(Value args, Binding *locals) {
     for (int i = 0; i < n; ++i)
         printf("env = bind(env, %d, e%d(env));\n", inits[i].id, inits[i].initializer.id);
     printf("return e%d(env);\n", body.id);
+    free_managed(inits);
+    free_bindings(scope, locals);
     return finish(e);
 }
 
 static Expr compile_list(Value args, Binding *locals) {
     int n = length(args);
-    Expr *items = n ? allocate((size_t)n * sizeof(*items)) : NULL;
+    Expr *items = n ? bootstrap_record((size_t)n * sizeof(*items)) : NULL;
     for (int i = 0; i < n; ++i, args = rest(args))
         items[i] = compile(first(args), locals);
     Expr result = start(TYPE(LIST));
@@ -271,6 +284,7 @@ static Expr compile_list(Value args, Binding *locals) {
     for (int i = n; i-- > 0;)
         printf("list = cons(item%d, list);\n", i);
     puts("return list;");
+    free_managed(items);
     return finish(result);
 }
 
@@ -279,7 +293,7 @@ static Expr compile_call(Expr fn, Value args, Binding *locals, const char *name)
     int n = length(args);
     if (fn.type.arity >= 0 && fn.type.arity != n)
         compile_error("wrong number of arguments", NULL);
-    Expr *argv = n ? allocate((size_t)n * sizeof(*argv)) : NULL;
+    Expr *argv = n ? bootstrap_record((size_t)n * sizeof(*argv)) : NULL;
     for (int i = 0; i < n; ++i, args = rest(args)) {
         argv[i] = compile(first(args), locals);
         if (i < 2 && !(argv[i].type.mask & fn.type.args[i]))
@@ -294,19 +308,25 @@ static Expr compile_call(Expr fn, Value args, Binding *locals, const char *name)
         for (int i = 0; i < n; ++i) printf("args[%d] = e%d(env);\n", i, argv[i].id);
     }
     printf("return apply(fn, %d, %s);\n", n, n ? "args" : "NULL");
+    free_managed(argv);
     return finish(e);
 }
 
 static Expr compile_progn(Value forms, Binding *locals) {
     if (forms.tag == NIL) return quoted(nil());
     int n = length(forms);
-    Expr *items = allocate((size_t)n * sizeof(*items));
+    Expr *items = bootstrap_record((size_t)n * sizeof(*items));
     for (int i = 0; i < n; ++i, forms = rest(forms))
         items[i] = compile(first(forms), locals);
-    if (n == 1) return items[0];
+    if (n == 1) {
+        Expr result = items[0];
+        free_managed(items);
+        return result;
+    }
     Expr e = start(items[n - 1].type);
     for (int i = 0; i < n - 1; ++i) printf("(void)e%d(env);\n", items[i].id);
     printf("return e%d(env);\n", items[n - 1].id);
+    free_managed(items);
     return finish(e);
 }
 
@@ -331,7 +351,7 @@ static Expr compile_assignment(Value args, Binding *locals) {
     int n = length(args);
     if (n % 2) compile_error("assignment expects name/value pairs", NULL);
     typedef struct { Binding *binding; int local; Expr value; } Assignment;
-    Assignment *items = allocate((size_t)(n / 2) * sizeof(*items));
+    Assignment *items = bootstrap_record((size_t)(n / 2) * sizeof(*items));
     for (int i = 0; i < n / 2; ++i, args = rest(rest(args))) {
         const char *name = identifier(first(args));
         Binding *local = find(locals, name);
@@ -347,6 +367,7 @@ static Expr compile_assignment(Value args, Binding *locals) {
         else printf("g%d", item.binding->id);
         printf(" = e%d(env);\n", item.value.id);
     }
+    free_managed(items);
     return finish(e);
 }
 
@@ -451,6 +472,8 @@ int main(int argc, char **argv) {
     FILE *input = argc == 2 && strcmp(argv[1], "-") != 0 ? fopen(argv[1], "rb") : stdin;
     if (!input) { perror(argv[1]); return 1; }
     if (input != stdin) source_filename = argv[1];
+    ValueBuilder builder;
+    start_building_values(&builder);
     Reader reader = {.file = input, .ch = ' ', .line = 1};
     assigned = nil();
     Value source = nil();
@@ -469,7 +492,7 @@ int main(int argc, char **argv) {
         Value v = first(program);
         line = form_line(v);
         if (v.tag == PAIR && named(first(v), "declaim")) continue;
-        Form *form = allocate(sizeof(*form));
+        Form *form = bootstrap_record(sizeof(*form));
         *form = (Form){.value = v, .line = line};
         *tail = form;
         tail = &form->next;
@@ -477,7 +500,7 @@ int main(int argc, char **argv) {
         if (kind) form->definition = register_definition(v, kind);
         collect_assignments(v);
     }
-    puts("#include \"norn_runtime.h\"");
+    puts("#define NORN_C_BOOTSTRAP\n#include \"native_runtime.c\"");
     for (Binding *b = globals; b; b = b->next) printf("static Value g%d;\n", b->id);
     for (Binding *b = functions; b; b = b->next) printf("static Value g%d;\n", b->id);
     for (Form *form = forms; form; form = form->next) {
@@ -495,7 +518,7 @@ int main(int argc, char **argv) {
             else form->code.id = -1;
         }
     }
-    puts("int main(void) {");
+    puts("int main(void) {\nValueBuilder builder;\nstart_building_values(&builder);");
     for (Form *form = forms; form; form = form->next) {
         if (form->code.id < 0) {
             /* Refer to the slot even when a declaration has no initializer. */
@@ -508,8 +531,17 @@ int main(int argc, char **argv) {
         else fputs("(void)", stdout);
         printf("e%d(NULL);\n", form->code.id);
     }
-    puts("if (fflush(stdout) == EOF) fail(\"output write failed\");\nrelease_arena();\nreturn 0;\n}");
+    puts("if (fflush(stdout) == EOF) fail(\"output write failed\");"
+         "\nfinish_building_values(&builder);\nrelease_managed_storage();\nreturn 0;\n}");
     if (fflush(stdout) == EOF) fail("output write failed");
-    release_arena();
+    while (forms) {
+        Form *form = forms;
+        forms = form->next;
+        free_managed(form);
+    }
+    free_bindings(globals, NULL);
+    free_bindings(functions, NULL);
+    finish_building_values(&builder);
+    release_managed_storage();
     return 0;
 }

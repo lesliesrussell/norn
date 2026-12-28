@@ -34,7 +34,6 @@ static void boundary(int64_t n, int inline_value) {
     nr_sexp_release(right);
     nr_sexp_release(shared);
     assert(nr_live_integer_boxes() == 0);
-    release_arena();
 }
 
 static void release_deep_mixed_data(void) {

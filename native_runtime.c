@@ -1,5 +1,4 @@
 #define _POSIX_C_SOURCE 200809L
-#define NORN_NATIVE_RUNTIME
 static _Noreturn void norn_exit(int status);
 #define NORN_EXIT norn_exit
 #include "norn_runtime.h"
@@ -19,7 +18,7 @@ static void remove_temps(void);
    allocations available for process teardown, independently of RC. */
 enum ManagedKind {
     MANAGED_INTEGER, MANAGED_STRING, MANAGED_MIXED_PAIR, MANAGED_TYPED_PAIR,
-    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_KIND_COUNT
+    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_KIND_COUNT
 };
 #ifdef NORN_RC_DEBUG
 static size_t live_objects[MANAGED_KIND_COUNT];
@@ -80,6 +79,62 @@ _Static_assert(sizeof(struct Function) == 128 && offsetof(struct Function, as_se
 
 static Value static_nil = {.tag = NIL};
 static Value static_true = {.tag = SYM, .as.symbol = "t"};
+static Value static_end = {.tag = END};
+
+enum { ATOM_BUCKETS = 4096 };
+typedef struct AtomEntry AtomEntry;
+struct AtomEntry {
+    AtomEntry *next;
+    Value value;
+    char text[];
+};
+static AtomEntry *symbol_table[ATOM_BUCKETS], *string_literals[ATOM_BUCKETS];
+static void register_managed_cleanup(void);
+
+static Value *interned_symbol(const char *name) {
+    size_t hash = 0;
+    for (const unsigned char *byte = (const unsigned char *)name; *byte; ++byte)
+        hash = hash * 33 + *byte;
+    AtomEntry **bucket = &symbol_table[hash % ATOM_BUCKETS];
+    for (AtomEntry *entry = *bucket; entry; entry = entry->next)
+        if (strcmp(entry->text, name) == 0) return &entry->value;
+    size_t size = strlen(name) + 1;
+    if (size > SIZE_MAX - sizeof(AtomEntry)) fail("symbol too long");
+    register_managed_cleanup();
+    AtomEntry *entry = malloc(sizeof(*entry) + size);
+    if (!entry) fail("out of memory");
+    memcpy(entry->text, name, size);
+    *entry = (AtomEntry){.next = *bucket, .value = {.tag = SYM, .as.symbol = entry->text}};
+    entry->value.integer_owner = &entry->value;
+    *bucket = entry;
+    return &entry->value;
+}
+
+static const char *intern_symbol(const char *name) { return interned_symbol(name)->as.symbol; }
+
+static Value *constant_string_value(const char *text) {
+    AtomEntry **bucket = &string_literals[((uintptr_t)text >> 3) % ATOM_BUCKETS];
+    for (AtomEntry *entry = *bucket; entry; entry = entry->next)
+        if (entry->value.as.string == text) return &entry->value;
+    register_managed_cleanup();
+    AtomEntry *entry = malloc(sizeof(*entry));
+    if (!entry) fail("out of memory");
+    *entry = (AtomEntry){.next = *bucket, .value = {.tag = STR, .as.string = text}};
+    entry->value.integer_owner = &entry->value;
+    *bucket = entry;
+    return &entry->value;
+}
+
+static void clear_atom_table(AtomEntry **table) {
+    for (size_t i = 0; i < ATOM_BUCKETS; ++i) {
+        while (table[i]) {
+            AtomEntry *entry = table[i];
+            table[i] = entry->next;
+            free(entry);
+        }
+    }
+}
+
 
 /* LLVM transports a sexp word through opaque ptr calls. Only untagged
    words may be dereferenced as Value pointers. */
@@ -113,31 +168,25 @@ struct ValueBuilder {
     StringBox *strings;
     EvalBinding *bindings;
     struct Function *functions;
+#ifdef NORN_C_BOOTSTRAP
+    Env *environments;
+#endif
 };
 static ValueBuilder *building_values;
 static struct Pair *pending_pairs;
 static struct WordPair *pending_lists;
 static struct Function *pending_closures;
 
-static void register_managed_cleanup(void);
-
 static struct Pair *new_mixed_pair(void) {
     register_managed_cleanup();
     struct Pair *pair = allocate_managed(sizeof(*pair), MANAGED_MIXED_PAIR);
     if (!pair) fail("out of memory");
     *pair = (struct Pair){.references = 1, .as_sexp = {.tag = PAIR, .as.pair = pair}};
-#ifdef NORN_RC_DEBUG
-
-#endif
     return pair;
 }
 
 static struct Pair *new_interpreted_pair(void) {
-    if (!building_values) {
-        struct Pair *pair = allocate(sizeof(*pair));
-        *pair = (struct Pair){0};
-        return pair;
-    }
+    if (!building_values) fail("missing value construction scope");
     struct Pair *pair = new_mixed_pair();
     pair->next = building_values->pairs;
     building_values->pairs = pair;
@@ -190,9 +239,6 @@ static Value *box_integer(int64_t value) {
     *box = (IntegerBox){integer_boxes, &integer_boxes, 1, value};
     if (integer_boxes) integer_boxes->previous = &box->next;
     integer_boxes = box;
-#ifdef NORN_RC_DEBUG
-
-#endif
     return (Value *)((uintptr_t)box | INTEGER_BOX_TAG);
 }
 
@@ -220,9 +266,6 @@ void nr_integer_box_release(Value *word) {
     if (!box || --box->references) return;
     *box->previous = box->next;
     if (box->next) box->next->previous = box->previous;
-#ifdef NORN_RC_DEBUG
-
-#endif
     free_managed(box);
 }
 
@@ -259,14 +302,10 @@ void nr_release_string(const char *word) {
     if (!box || --box->references) return;
     *box->previous = box->next;
     if (box->next) box->next->previous = box->previous;
-#ifdef NORN_RC_DEBUG
-
-#endif
     free_managed(box);
 }
 
-static const char *read_counted_string(const char *text, unsigned depth) {
-    (void)depth;
+static const char *read_counted_string(const char *text) {
     size_t length = strlen(text) + 1;
     if (length > SIZE_MAX - sizeof(StringBox)) fail("string too long");
     register_managed_cleanup();
@@ -278,9 +317,6 @@ static const char *read_counted_string(const char *text, unsigned depth) {
     string_boxes = box;
     building_values->strings = box;
     memcpy(box->text, text, length);
-#ifdef NORN_RC_DEBUG
-
-#endif
     return (const char *)((uintptr_t)box | STRING_BOX_TAG);
 }
 
@@ -383,6 +419,31 @@ static Value native_macro_closure(Value args, EvalBinding *env, MacroContext *co
     return function->as_sexp;
 }
 
+#ifdef NORN_C_BOOTSTRAP
+static void *bootstrap_record(size_t size) {
+    register_managed_cleanup();
+    return allocate_managed(size, MANAGED_BOOTSTRAP);
+}
+
+static inline Env *bind(Env *outer, int id, Value value) {
+    Env *env = bootstrap_record(sizeof(*env));
+    *env = (Env){.id = id, .value = value, .outer = outer,
+                 .temporary_next = building_values->environments};
+    building_values->environments = env;
+    return env;
+}
+
+static inline Value closure(size_t arity, Body body, Env *env) {
+    register_managed_cleanup();
+    struct Function *function = allocate_managed(sizeof(*function), MANAGED_CLOSURE);
+    *function = (struct Function){.arity = arity, .body = body, .env = env, .references = 1,
+                                  .as_sexp = {.tag = FN, .as.function = function},
+                                  .build_next = building_values->functions};
+    building_values->functions = function;
+    return function->as_sexp;
+}
+#endif
+
 static void finish_building_values(ValueBuilder *builder) {
     building_values = builder->previous;
     for (struct Pair *pair = builder->pairs; pair; pair = pair->next) {
@@ -413,6 +474,13 @@ static void finish_building_values(ValueBuilder *builder) {
         builder->strings = box->build_next;
         nr_release_string((const char *)((uintptr_t)box | STRING_BOX_TAG));
     }
+#ifdef NORN_C_BOOTSTRAP
+    while (builder->environments) {
+        Env *env = builder->environments;
+        builder->environments = env->temporary_next;
+        free_managed(env);
+    }
+#endif
 }
 
 static Value sexp_value(Value *word) {
@@ -448,7 +516,7 @@ static Value *box(Value value) {
         retain_value(value);
         return &value.as.typed_list->as_sexp;
     }
-    if (value.tag == FN && (value.as.function->code || value.as.function->interpreted)) {
+    if (value.tag == FN) {
         retain_value(value);
         return &value.as.function->as_sexp;
     }
@@ -456,15 +524,15 @@ static Value *box(Value value) {
         nr_retain_string(value.as.string);
         return (Value *)value.as.string;
     }
-    /* Reader values keep their own diagnostic location. */
-    if (!value.source_line) {
-        if (value.tag == NIL) return &static_nil;
-        if (value.tag == SYM && strcmp(value.as.symbol, "t") == 0)
-            return &static_true;
+    switch (value.tag) {
+    case NIL: return &static_nil;
+    case END: return &static_end;
+    case SYM:
+        if (strcmp(value.as.symbol, "t") == 0) return &static_true;
+        return interned_symbol(value.as.symbol);
+    case STR: return constant_string_value(value.as.string);
+    default: fail("invalid native value");
     }
-    Value *result = allocate(sizeof(*result));
-    *result = value;
-    return result;
 }
 
 void nr_sexp_retain(Value *word) { retain_value(sexp_value(word)); }
@@ -581,9 +649,6 @@ struct WordPair *nr_word_cons(uint64_t head, struct WordPair *tail, uint64_t ele
 #endif
     if (!pair) pair = allocate_managed(sizeof(*pair), MANAGED_TYPED_PAIR);
     if (!pair) fail("out of memory");
-#ifdef NORN_RC_DEBUG
-
-#endif
     *pair = (struct WordPair){.head = head, .tail = tail, .element_type = element_type,
                              .references = 1};
     pair->view = (struct TypedList){.head = pair, .element_type = element_type,
@@ -616,9 +681,7 @@ static void destroy_word_pair(struct WordPair *dead) {
         queue_dead_list(&pending_lists, (struct WordPair *)(uintptr_t)dead->head);
     else if (dead->element_type % WORD_TYPE_BASE == WORD_STRING)
         nr_release_string((const char *)(uintptr_t)dead->head);
-#ifdef NORN_RC_DEBUG
-
-#else
+#ifndef NORN_RC_DEBUG
     if (!reusable_pair) {
         reusable_pair = dead;
         return;
@@ -699,10 +762,16 @@ static void release_managed_storage(void) {
     release_integer_storage();
     check_strings();
     check_word_cells();
+    clear_atom_table(symbol_table);
+    clear_atom_table(string_literals);
 #ifdef NORN_RC_DEBUG
     if (live_objects[MANAGED_MACRO_DATA]) {
         fprintf(stderr, "norn: %zu live macro metadata objects at exit\n",
                 live_objects[MANAGED_MACRO_DATA]);
+        abort();
+    }
+    if (live_objects[MANAGED_BOOTSTRAP]) {
+        fprintf(stderr, "norn: %zu live bootstrap records at exit\n", live_objects[MANAGED_BOOTSTRAP]);
         abort();
     }
 #endif
@@ -727,7 +796,6 @@ static _Noreturn void norn_exit(int status) {
 #ifdef NORN_COMPILER_DRIVER
     remove_temps();
 #endif
-    release_arena();
     exit(status);
 }
 
@@ -747,7 +815,7 @@ struct Pair *nr_list_cons_integer(int64_t head, struct Pair *tail) {
 Value *nr_read_sexp(void) {
     ValueBuilder builder;
     start_building_values(&builder);
-    Value *result = box(read_input(read_counted_string));
+    Value *result = box(read_input());
     finish_building_values(&builder);
     return result;
 }
@@ -797,9 +865,6 @@ WordCell *nr_word_cell(uint64_t value, int kind) {
     WordCell *cell = allocate_managed(sizeof(*cell), MANAGED_CELL);
     if (!cell) fail("out of memory");
     *cell = (WordCell){.value = value, .references = 1, .kind = kind};
-#ifdef NORN_RC_DEBUG
-
-#endif
     return cell;
 }
 void nr_word_cell_retain(WordCell *cell) {
@@ -809,9 +874,6 @@ void nr_word_cell_retain(WordCell *cell) {
 void nr_word_cell_release(WordCell *cell) {
     if (--cell->references) return;
     release_global_reference(cell->value, cell->kind);
-#ifdef NORN_RC_DEBUG
-
-#endif
     free_managed(cell);
 }
 static void check_word_cells(void) {
@@ -884,9 +946,6 @@ static void destroy_closure(struct Function *dead) {
         case CAPTURE_MIXED_LIST: nr_mixed_list_release((struct Pair *)(uintptr_t)word); break;
         }
     }
-#ifdef NORN_RC_DEBUG
-
-#endif
     free_managed(dead);
 }
 
@@ -900,9 +959,6 @@ static void drain_reference_queue(void) {
             pending_pairs = dead->next;
             release_value(dead->first);
             release_value(dead->rest);
-#ifdef NORN_RC_DEBUG
-
-#endif
             free_managed(dead);
         } else if (pending_lists) {
             struct WordPair *dead = pending_lists;
@@ -997,6 +1053,7 @@ NORN_PRIMITIVES_PRIMARY(PRIMITIVE_ABI)
 #undef PRIMITIVE_ABI_1
 #undef PRIMITIVE_ABI_2
 
+#ifndef NORN_C_BOOTSTRAP
 #ifdef NORN_COMPILER_DRIVER
 static int compile_ir(const char *source, const char *output) {
     const char *compiler = getenv("NORN_CC");
@@ -1029,10 +1086,13 @@ static int compile_ir(const char *source, const char *output) {
 
 static const char *ir_temp;
 static const char *object_temp;
+static char *output_template;
 static void remove_temps(void) {
     if (ir_temp) unlink(ir_temp);
     if (object_temp) unlink(object_temp);
     ir_temp = object_temp = NULL;
+    free(output_template);
+    output_template = NULL;
 }
 
 int main(int argc, char **argv) {
@@ -1053,19 +1113,20 @@ int main(int argc, char **argv) {
         norn_entry(NULL);
         if (fflush(stdout) == EOF) fail("output write failed");
         release_managed_storage();
-        release_arena();
-        return 0;
+            return 0;
     }
 
     static char ir[] = "/tmp/norn-ir-XXXXXX";
     size_t length = strlen(output);
     const char suffix[] = ".tmp.XXXXXX";
     if (length > SIZE_MAX - sizeof(suffix)) fail("output path too long");
-    char *temporary = allocate(length + sizeof(suffix));
+    if (atexit(remove_temps) != 0) fail("could not register temporary cleanup");
+    char *temporary = malloc(length + sizeof(suffix));
+    if (!temporary) fail("out of memory");
+    output_template = temporary;
     memcpy(temporary, output, length);
     memcpy(temporary + length, suffix, sizeof(suffix));
 
-    if (atexit(remove_temps) != 0) fail("could not register temporary cleanup");
     int fd = mkstemp(ir);
     if (fd < 0) { perror("mkstemp"); return 1; }
     ir_temp = ir;
@@ -1082,7 +1143,6 @@ int main(int argc, char **argv) {
     if (!result && rename(temporary, output) != 0) { perror(output); result = 1; }
     remove_temps();
     release_managed_storage();
-    release_arena();
     return result;
 }
 #else
@@ -1090,7 +1150,8 @@ int main(void) {
     norn_entry(NULL);
     if (fflush(stdout) == EOF) fail("output write failed");
     release_managed_storage();
-    release_arena();
     return 0;
 }
+#endif
+
 #endif
