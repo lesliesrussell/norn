@@ -10,7 +10,7 @@
     (stringp any) (string= string string)
     (error symbol) (capture-cycle-error symbol) (clone any) (source-context any) (syntax-origin any any)
     (abi-audit-p) (abi-mismatch any any) (abi-audit-finish)
-    (emit-llvm-string any)
+    (emit-llvm-string any) (emit-ir-fragments any)
     (append list-value list-value) (gensym) (macroexpand any) (macro-error any symbol)
     (expand-program list-value) (install-macros list-value)))
 
@@ -55,12 +55,7 @@
   name)
 
 (defun out (parts)
-  (when (consp parts)
-    (let* ((part (checked-car parts)))
-      (cond ((integerp part) (prin1 part))
-            ((symbolp part) (emit part))
-            (t (error '|expected an integer or symbol in an IR fragment|))))
-    (out (to-sexp (checked-cdr parts)))))
+  (emit-ir-fragments parts))
 
 (defun ir-line (parts)
   (out parts)
@@ -2833,7 +2828,7 @@
     (macro-error macro_error 2) (expand-program expand_program 1)
     (install-macros install_macros 1) (abi-audit-p abi_audit_p 0)
     (abi-mismatch abi_mismatch 2) (abi-audit-finish abi_audit_finish 0)
-    (emit-llvm-string emit_llvm_string 1)))
+    (emit-llvm-string emit_llvm_string 1) (emit-ir-fragments emit_ir_fragments 1)))
 
 (defun llvm-declare-mixed-primitives (forms seen)
   (when forms

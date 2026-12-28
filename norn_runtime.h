@@ -642,6 +642,18 @@ static inline Value prim_source_context(const Value *a) {
     return nil();
 }
 
+/* IR fragments hold existing symbols and fixnums. Emit them without
+   constructing intermediate strings or calling back into Norn per item. */
+static inline Value prim_emit_ir_fragments(const Value *args) {
+    for (Value parts = args[0]; parts.tag != NIL; parts = rest(parts)) {
+        Value part = first(parts);
+        if (part.tag == INT) printf("%" PRId64, part.as.integer);
+        else if (part.tag == SYM) fputs(part.as.symbol, stdout);
+        else fail("expected an integer or symbol in an IR fragment");
+    }
+    return nil();
+}
+
 static inline Value prim_emit_llvm_string(const Value *args) {
     Value value = args[0];
     const char *data = value.tag == STR ? string_text(value.as.string) :
@@ -746,6 +758,7 @@ static inline Value lookup_builtin(const char *name);
  X("capture-cycle-error", capture_cycle_error, 1, SYM, ANY, ANY) \
  X("error", error, 1, SYM, ANY, ANY) X("clone", clone, 1, ANY, ANY, ANY) \
  X("source-context", source_context, 1, ANY, ANY, NIL) \
+ X("emit-ir-fragments", emit_ir_fragments, 1, ANY, ANY, NIL) \
  X("emit-llvm-string", emit_llvm_string, 1, ANY, ANY, NIL) \
  X("abi-audit-p", abi_audit_p, 0, ANY, ANY, ANY) \
  X("abi-mismatch", abi_mismatch, 2, ANY, ANY, NIL) \
