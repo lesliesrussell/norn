@@ -755,6 +755,17 @@ void nr_word_list_release(struct WordPair *list) {
     queue_dead_list(&pending_lists, list);
     drain_reference_queue();
 }
+static void recycle_word_cell(struct WordPair *dead) {
+#ifndef NORN_RC_DEBUG
+    if (cached_word_pairs < CELL_CACHE_LIMIT) {
+        dead->tail = reusable_pair;
+        reusable_pair = dead;
+        ++cached_word_pairs;
+        return;
+    }
+#endif
+    free_managed(dead);
+}
 static void destroy_word_pair(struct WordPair *dead) {
     unsigned drop = dead->metadata & 7;
     if (drop == DROP_MIXED_CELL) {
@@ -767,15 +778,7 @@ static void destroy_word_pair(struct WordPair *dead) {
         else if (drop == WORD_STRING)
             nr_release_string((const char *)(uintptr_t)dead->head);
     }
-#ifndef NORN_RC_DEBUG
-    if (cached_word_pairs < CELL_CACHE_LIMIT) {
-        dead->tail = reusable_pair;
-        reusable_pair = dead;
-        ++cached_word_pairs;
-        return;
-    }
-#endif
-    free_managed(dead);
+    recycle_word_cell(dead);
 }
 uint64_t nr_word_car(struct WordPair *list) {
     if (!list) fail("car of an empty typed list");
@@ -784,9 +787,15 @@ uint64_t nr_word_car(struct WordPair *list) {
 struct WordPair *nr_take_word_cdr(struct WordPair *list) {
     if (!list) return NULL;
     struct WordPair *tail = list->tail;
-    if (list->metadata < 2 * WORD_REFERENCE) list->tail = NULL;
-    else nr_word_list_retain(tail);
-    nr_word_list_release(list);
+    if (list->metadata < 2 * WORD_REFERENCE) {
+        unsigned kind = list->metadata & WORD_KIND_MASK;
+        if (kind >= 4) nr_word_list_release((struct WordPair *)(uintptr_t)list->head);
+        else if (kind + 1 == WORD_STRING) nr_release_string((const char *)(uintptr_t)list->head);
+        recycle_word_cell(list);
+    } else {
+        nr_word_list_retain(tail);
+        list->metadata -= WORD_REFERENCE;
+    }
     return tail;
 }
 struct Pair *nr_take_mixed_cdr(struct Pair *list) {
