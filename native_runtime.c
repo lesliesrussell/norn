@@ -1783,6 +1783,7 @@ static Value *native_primitive(Primitive primitive, const Value *arguments) {
 #define PRIMITIVE_ABI_2(id) \
     Value *nr_primitive_##id(Value *a, Value *b) { \
         if (prim_##id == prim_cons) return nr_cons(a, b); \
+        if (prim_##id == prim_eql) return nr_boolean(nr_equal_sexp(a, b)); \
         return native_primitive(prim_##id, (Value[]){sexp_value(a), sexp_value(b)}); \
     }
 #define PRIMITIVE_ABI(text, id, count, a, b, result) PRIMITIVE_ABI_##count(id)

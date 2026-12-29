@@ -46,3 +46,8 @@ ownership-changing objects were executed.
   to 35,704 bytes. It reduced the rebuilt arena benchmark executable
   from 604,520 to 582,976 bytes, and the matched run stayed at 1.43×.
   These savings apply to linked executables.
+
+* Mixed `eql` now returns its boolean directly, avoiding a temporary
+  runtime construction scope. With identical IR and dead stripping the
+  rebuilt compiler took 0.228 s against the arena's 0.168 s, or 1.36×.
+  The preceding binary took 0.248 s in that run.
