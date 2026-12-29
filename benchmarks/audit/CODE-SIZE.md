@@ -1,0 +1,37 @@
+# Generated code size
+
+Measurements use native arm64, Apple Clang at `-O3` for LLVM objects,
+and the default link command at each revision. The compiler builds that
+revision's own `bootstrap.norn`. Hello world uses the same source at both
+revisions, `(prin1 "Hello, world!")` followed by `(terpri)`.
+
+| Program | Revision | LLVM IR bytes | Object bytes | Executable bytes |
+| --- | --- | ---: | ---: | ---: |
+| Compiler | `0c09044` | 4,584,039 | 1,181,760 | 744,472 |
+| Compiler | `bf06d28` | 8,077,153 | 2,864,256 | 1,871,976 |
+| Hello world | `0c09044` | 7,984 | 1,040 | 164,888 |
+| Hello world | `bf06d28` | 9,358 | 1,040 | 165,080 |
+
+The compiler object grew by 1,682,496 bytes. Changing the two mixed
+retain and release helpers from always-inline to no-inline on identical
+IR cut 1,405,352 bytes. Sharing only release cut 1,020,576 bytes on its
+own. Dropping the borrowed definitions and redirecting their calls to
+owned definitions cut 453,552 bytes. That last experiment was for size
+attribution only because it changes argument ownership.
+
+These measurements overlap. In particular, each duplicated body has
+inlined reference changes of its own. Deleting repeated release calls
+on the same SSA operand within each function cut 375,664 bytes after
+the list pass and 22,632 bytes before it. This is an upper estimate
+for repeated cleanup, since the experiment also removes releases that
+can run on the same path and therefore must remain. None of the
+ownership-changing objects were executed.
+
+## Changes
+
+* Sharing mixed reference operations outside small recursive functions,
+  keeping their slow paths cold, and fast dispatch for list views, Lisp
+  equality and truth lowered the compiler object to 1,655,432 bytes.
+  The matched arena run measured 0.248 s versus 0.173 s, or 1.43×.
+  Sharing every mixed operation measured 1.63× even with the runtime
+  fast paths and was dropped.

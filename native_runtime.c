@@ -892,6 +892,11 @@ int nr_equal_deep_sexp(Value *left, Value *right) {
     return equal_values(sexp_value(left), sexp_value(right));
 }
 int nr_equal_sexp(Value *left, Value *right) {
+#ifndef NORN_RC_DEBUG
+    if (left == right) return 1;
+    if (!(((uintptr_t)left | (uintptr_t)right) & 7) && left->tag == SYM && right->tag == SYM)
+        return strcmp(left->as.symbol, right->as.symbol) == 0;
+#endif
     return truth(prim_eql((Value[]){sexp_value(left), sexp_value(right)}));
 }
 Value *nr_list_car(struct Pair *list) {
@@ -907,6 +912,14 @@ Value *nr_list_car(struct Pair *list) {
     return box(prim_car(&value));
 }
 struct Pair *nr_peek_list(Value *word) {
+    uintptr_t bits = (uintptr_t)word;
+    if ((bits & 7) == WORD_PAIR_TAG) {
+        struct WordPair *cell = (struct WordPair *)(bits & ~(uintptr_t)7);
+        if ((cell->metadata & WORD_KIND_MASK) == MIXED_CELL_KIND)
+            return compact_pair(cell);
+        return (struct Pair *)((uintptr_t)cell | 1);
+    }
+    if (!(bits & 7)) return list_view(*word);
     return list_view(sexp_value(word));
 }
 struct Pair *nr_borrowed_list_cdr(struct Pair *list) {
@@ -1530,7 +1543,13 @@ Value *nr_cons(Value *head, Value *tail) {
     nr_sexp_retain(tail);
     return nr_cons_owned(head, tail);
 }
-int nr_truth(Value *value) { return truth(sexp_value(value)); }
+int nr_truth(Value *value) {
+#ifdef NORN_RC_DEBUG
+    return truth(sexp_value(value));
+#else
+    return ((uintptr_t)value & 7) || value->tag != NIL;
+#endif
+}
 int64_t nr_unbox_integer(Value *value) { return number(sexp_value(value)); }
 int64_t nr_unbox_boolean(Value *value) {
     Value decoded = sexp_value(value);
