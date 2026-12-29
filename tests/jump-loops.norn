@@ -28,3 +28,15 @@
 
 (prin1 (count-local 1000000))
 (terpri)
+
+(declaim (ftype (function (sexp) sexp) copy-with-jumps))
+(defun copy-with-jumps (input)
+  (labels ((step (items acc)
+             (if (consp items)
+                 (step (to-sexp (cdr items))
+                       (to-sexp (cons (car items) (sexp-list-view acc))))
+                 acc)))
+    (step input (to-sexp nil))))
+
+(prin1 (copy-with-jumps '(left right)))
+(terpri)

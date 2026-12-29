@@ -727,10 +727,22 @@ if grep -E 'call .*@(nr_word_closure|nr_word_target)' "$tmp/jump-loops.ll"; then
     echo 'loop allocated or called a closure' >&2
     exit 1
 fi
+# Count operations in the mixed loops are inline, while surrounding code
+# and the local jump's initial bindings still use the shared helper.
+awk '
+    /^define internal tailcc .*@norn_(function|borrowed)_[02]\(/ {
+        body=1
+        slot=($0 ~ /_0\(/ ? 0 : 2)
+    }
+    /^}/ { body=0 }
+    body && /call void @norn_sexp_(retain|release)\(/ { inline[slot]++ }
+    body && /call void @norn_shared_sexp_(retain|release)\(/ { shared[slot]++ }
+    END { if (!inline[0] || !inline[2] || !shared[0] || !shared[2]) exit 1 }
+' "$tmp/jump-loops.ll"
 ./nornc tests/jump-loops.norn -o "$tmp/jump-loops.o"
 "$NORN_CC" -arch "$NORN_ARCH" "$tmp/jump-loops.o" "$tmp/debug-runtime.o" -o "$tmp/jump-loops"
 (ulimit -s 256; "$tmp/jump-loops") > "$tmp/actual"
-printf '%s\n' '(done 2 1 0 "c" b a)' 1000000 > "$tmp/expected"
+printf '%s\n' '(done 2 1 0 "c" b a)' 1000000 '(right left)' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
 . tests/array-rejections.sh

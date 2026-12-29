@@ -93,3 +93,41 @@ input sizes. Their median times in microseconds were 110.64 → 110.95,
 
 Both `make check` and `make check-debug` passed, including byte-for-byte
 rebuilds on arm64 and x86-64.
+
+## Loop-scoped reference counting
+
+The compiler applies the same 128-node syntax budget to recursive
+bodies and to the lowered jump-loop body. `loop`, `dotimes`, `dolist`,
+and jump-only local functions all lower to that form. Enclosing code
+keeps its own inlining choice, which the compiler restores when it
+leaves the body. The policy uses structure and size, with no special
+cases for named benchmarks or library functions.
+
+Native arm64 medians from ten interleaved runs against `055f650`.
+Objects are the Norn-generated Mach-O objects, including any small
+benchmark adapter in the same module.
+
+| Workload | Before µs | Before object bytes | After µs | After object bytes | Change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| list build | 60.8125 | 3,272 | 60.9953 | 3,272 | +0.30% |
+| list sum (consuming) | 91.2482 | 3,272 | 91.6849 | 3,272 | +0.48% |
+| list free | 88.4930 | 3,272 | 88.8402 | 3,272 | +0.39% |
+| mixed loop | 932.1752 | 5,248 | 974.9952 | 7,552 | +4.59% |
+| pattern matcher | 0.3633 | 4,416 | 0.3654 | 4,416 | +0.58% |
+| query DSL | 0.8010 | 7,048 | 0.8012 | 7,048 | +0.03% |
+
+The list workload builds 10,000 fixnum cells. Its sum consumes the
+spine, so the free phase measures release of a second 10,000-cell list
+and excludes construction from its timing. The mixed accumulator uses
+the existing loop fixture with 10,000 inputs. The pattern matcher and
+query run the original example sources, with output sent to
+`/dev/null` during timing and checked separately. To rerun, pass a
+directory containing the baseline `nornc` to
+`python3 benchmarks/audit/loop_policy.py` from a built working tree.
+
+The locked arena benchmark still emitted byte-identical IR, at
+0.238 s versus 0.189 s for the arena (1.26×). The compiler object
+was 1,473,440 bytes.
+
+None of the workloads exceeded 5%. The mixed loop was closest.
+An isolated ten-run repeat put it at +4.28%, with the same object sizes.
