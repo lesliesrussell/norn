@@ -70,6 +70,13 @@ static void *allocate_managed(size_t size, enum ManagedKind kind) {
 static void free_managed(void *allocation) { free(allocation); }
 #endif
 
+/* Debug runtimes keep mixed-list count changes in the instrumented C code. */
+#ifdef NORN_RC_DEBUG
+const _Bool nr_inline_mixed_counts = 0;
+#else
+const _Bool nr_inline_mixed_counts = 1;
+#endif
+
 _Static_assert(sizeof(struct WordPair) == 24, "typed list cell layout");
 
 /* Keep the layout of compiler-emitted quoted values in sync with LLVM. */
