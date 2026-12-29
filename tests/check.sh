@@ -34,6 +34,8 @@ reject() {
     grep -F "$1" "$tmp/error" >/dev/null
 }
 
+python3 tests/guard-limits.py
+
 # Exercise the C seed directly, including closures called after their defining frames return.
 ./build/norn-seed tests/bootstrap-bindings.norn > "$tmp/bootstrap-bindings.c"
 grep -E 'Env local[0-9]+.*\.value = args\[' "$tmp/bootstrap-bindings.c" >/dev/null

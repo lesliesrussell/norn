@@ -2,7 +2,7 @@
 
 After `just build`, compile each program with `nornc` and pipe in data.
 The original programs use the general Lisp reader. Each example also has
-a `direct.norn` version using the typed reader introduced in 1.1.0.
+a `direct.norn` version using the typed reader introduced in 0.2.0.
 
 ## Sales report
 

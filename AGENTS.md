@@ -14,5 +14,5 @@
 
 ## Release rules
 
-- `v1.0.0` is the first release. Keep the compiler version and `CHANGELOG.md` in sync when preparing a release.
+- `v0.1.0` is the first release. Keep the compiler version and `CHANGELOG.md` in sync when preparing a release.
 - Run both suites serially from a clean checkout of the exact release commit. Report the results and wait for explicit approval before creating the release tag.

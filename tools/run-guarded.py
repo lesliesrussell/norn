@@ -29,13 +29,30 @@ def swap_mib():
 
 
 def group_processes(group):
-    output = subprocess.check_output(["/bin/ps", "-axo", "pid=,pgid=,rss=,comm="], text=True)
+    columns = "pid=,pgid=,uid=,state=,rss=,comm="
+    output = subprocess.check_output(["/bin/ps", "-axo", columns], text=True)
+    owner = os.geteuid()
     processes = []
     for row in output.splitlines():
-        pid, pgid, rss, command = row.split(None, 3)
-        if int(pgid) == group:
+        pid, pgid, uid, state, rss, command = row.split(None, 5)
+        if int(pgid) == group and int(uid) == owner and not state.startswith("Z"):
             processes.append((int(rss), int(pid), command))
     return processes
+
+
+def stop_group(group):
+    try:
+        os.killpg(group, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        # macOS can leave a system-owned helper in a Rosetta job's group.
+        # Signal remaining job-owned processes individually in that case.
+        for _, pid, _ in group_processes(group):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                continue
 
 
 def interrupt(signum, _frame):
@@ -69,7 +86,7 @@ def supervise(command):
 
             for _, pid, name in members:
                 age = now - first_seen.setdefault(pid, now)
-                if pid != process.pid and Path(name).name not in WRAPPERS and age >= PROCESS_SECONDS:
+                if Path(name).name not in WRAPPERS and age >= PROCESS_SECONDS:
                     reason = f"process exceeded {PROCESS_SECONDS} seconds: PID {pid} {name}"
                     break
             if reason:
@@ -92,7 +109,11 @@ def supervise(command):
 
             status = process.poll()
             if status is not None:
-                if any(pid != process.pid for _, pid, _ in group_processes(process.pid)):
+                for _ in range(10):
+                    if not group_processes(process.pid):
+                        break
+                    time.sleep(POLL_SECONDS)
+                else:
                     reason = "job exited with processes still running"
                 break
             time.sleep(POLL_SECONDS)
@@ -101,9 +122,9 @@ def supervise(command):
     finally:
         if reason or process.poll() is None:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+                stop_group(process.pid)
+            except OSError as error:
+                reason = f"{reason or 'job cleanup failed'} ({error})"
         process.wait()
         print(f"Peak job RSS: {peak_group / 1024:.1f} MiB. "
               f"Peak process RSS: {peak_process[0] / 1024:.1f} MiB "

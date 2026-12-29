@@ -1,6 +1,6 @@
 # Norn
 
-Norn is a self-hosting compiler for a small Common Lisp-style language.
+Norn is a self-hosting compiler for a small Common Lisp-style language. Before 1.0, any release may change the language.
 Run `just` to list recipes. On macOS, build the compiler and then compile and link a program in one command:
 
 ```sh
