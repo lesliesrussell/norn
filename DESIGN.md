@@ -77,6 +77,16 @@ everything it owns except references transferred to the callee. No cleanup
 runs after a tail call. Releasing long or deeply nested data uses constant
 call stack space.
 
+Lowering a loop to jumps does not grant it the small recursive
+function's reference-count inlining policy. The loop keeps the shared
+count paths it would use in its enclosing context. Applying the same
+inlining budget to jump loops made the mixed-list accumulator 4.59%
+slower and grew its object from 5,248 to 7,552 bytes (44%). An isolated
+repeat measured a 4.28% slowdown, and the typed list phases, pattern
+matcher, and query DSL showed no benefit. Revisit this policy only
+with new evidence from real Norn programs. The benchmark and its
+measurements are in [the code size audit](benchmarks/audit/CODE-SIZE.md).
+
 The compiler can generate a private direct-call variant that borrows
 read-only counted parameters. The caller keeps the loan alive throughout
 that call. A direct tail call can use the variant when each loan already
