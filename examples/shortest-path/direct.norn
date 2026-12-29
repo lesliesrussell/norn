@@ -1,0 +1,165 @@
+; Input: vertex-count edge-count source destination, followed by
+; edge-count triples of source, destination, and nonnegative cost.
+; Vertices are numbered from zero. Edges are directed.
+(declaim
+  (ftype (function () fixnum :fails data-error) read-number solve)
+  (ftype (function (fixnum fixnum) boolean) vertex-p)
+  (ftype (function ((mut (array-of fixnum)) (mut (array-of fixnum)) fixnum) fixnum :fails data-error) load-edges)
+  (ftype (function ((array-of fixnum) (array-of fixnum) fixnum fixnum) boolean) earlier-p)
+  (ftype (function ((mut (array-of fixnum)) (mut (array-of fixnum)) fixnum fixnum) fixnum) heap-swap)
+  (ftype (function ((mut (array-of fixnum)) (mut (array-of fixnum))
+                     (array-of fixnum) fixnum) fixnum) sift-up)
+  (ftype (function ((mut (array-of fixnum)) (mut (array-of fixnum))
+                     (array-of fixnum) fixnum) fixnum) sift-down)
+  (ftype (function ((mut (array-of fixnum)) (mut (array-of fixnum))
+                     (mut (array-of fixnum)) (mut (array-of fixnum))
+                     fixnum fixnum fixnum fixnum) fixnum) relax-edge)
+  (ftype (function ((array-of fixnum) fixnum fixnum) (list-of fixnum)) route)
+  (ftype (function ((array-of fixnum) (array-of fixnum) fixnum fixnum) fixnum) search-route))
+
+(defun read-number ()
+  (try (read-fixnum (mut (standard-input)))))
+
+(defun vertex-p (vertex count)
+  (if (< vertex 0) nil (< vertex count)))
+
+; Each vertex points into a forward-star list of triples.
+; An edge stores its destination, cost, and index of the next edge.
+(defun load-edges ((mut heads) (mut edges) count)
+  (dotimes (i count 0)
+    (let* ((from (try (read-number)))
+           (to (try (read-number)))
+           (cost (try (read-number)))
+           (base (* i 3)))
+      (unless (and (vertex-p from (length heads)) (vertex-p to (length heads))
+                   (null (< cost 0)))
+        (error '|edge needs two valid vertices and a nonnegative cost|))
+      (setf (aref edges base) to)
+      (setf (aref edges (+ base 1)) cost)
+      (setf (aref edges (+ base 2)) (aref heads from))
+      (setf (aref heads from) i))))
+
+(defun earlier-p (heap distances left right)
+  (let* ((a (aref heap left)) (b (aref heap right))
+         (da (aref distances a)) (db (aref distances b)))
+    (if (= da db) (< a b) (< da db))))
+
+(defun heap-swap ((mut heap) (mut positions) left right)
+  (let* ((a (aref heap left)) (b (aref heap right)))
+    (setf (aref heap left) b)
+    (setf (aref heap right) a)
+    (setf (aref positions a) right)
+    (setf (aref positions b) left)
+    0))
+
+(defun sift-up ((mut heap) (mut positions) distances index)
+  (let* ((current index) (moving 1))
+    (loop while (and (= moving 1) (< 0 current)) do
+      (let* ((parent (truncate (- current 1) 2)))
+        (if (earlier-p heap distances current parent)
+            (progn
+              (heap-swap (mut heap) (mut positions) current parent)
+              (setq current parent))
+            (setq moving 0))))
+    0))
+
+(defun sift-down ((mut heap) (mut positions) distances size)
+  (let* ((current 0) (moving 1))
+    (loop while (= moving 1) do
+      (let* ((left (+ (* current 2) 1)) (right (+ left 1)) (best current))
+        (when (and (< left size) (earlier-p heap distances left best))
+          (setq best left))
+        (when (and (< right size) (earlier-p heap distances right best))
+          (setq best right))
+        (if (= current best)
+            (setq moving 0)
+            (progn
+              (heap-swap (mut heap) (mut positions) current best)
+              (setq current best)))))
+    0))
+
+(defun relax-edge ((mut heap) (mut positions) (mut distances) (mut parents)
+                   size from to cost)
+  (let* ((index (aref positions to)))
+    (if (= index -2) size
+        (let* ((candidate (+ (aref distances from) cost))
+               (old (aref distances to)))
+          (if (if (= old -1) t (< candidate old))
+              (progn
+                (setf (aref distances to) candidate)
+                (setf (aref parents to) from)
+                (if (= index -1)
+                    (progn
+                      (setf (aref heap size) to)
+                      (setf (aref positions to) size)
+                      (sift-up (mut heap) (mut positions) distances size)
+                      (+ size 1))
+                    (progn
+                      (sift-up (mut heap) (mut positions) distances index)
+                      size)))
+              size)))))
+
+(defun route (parents origin destination)
+  (let* ((vertex destination)
+         (path (the (list-of fixnum) nil)))
+    (declare (type (list-of fixnum) path))
+    (loop while (null (= vertex origin)) do
+      (setq path (cons vertex path))
+      (setq vertex (aref parents vertex)))
+    (cons origin path)))
+
+(defun search-route (heads edges origin destination)
+  (let* ((count (length heads))
+         (distances (make-array count :element-type 'fixnum :initial-element -1))
+         (parents (make-array count :element-type 'fixnum :initial-element -1))
+         (heap (make-array count :element-type 'fixnum))
+         ; -1 means unseen and -2 means settled.
+         (positions (make-array count :element-type 'fixnum :initial-element -1))
+         (size 1)
+         (found 0))
+    (setf (aref distances origin) 0)
+    (setf (aref positions origin) 0)
+    (setf (aref heap 0) origin)
+    (loop while (and (< 0 size) (= found 0)) do
+      (let* ((from (aref heap 0)))
+        (setq size (- size 1))
+        (when (< 0 size)
+          (heap-swap (mut heap) (mut positions) 0 size)
+          (sift-down (mut heap) (mut positions) distances size))
+        (setf (aref positions from) -2)
+        (if (= from destination)
+            (progn (setq found 1) 0)
+            (let* ((edge (aref heads from)))
+              (loop while (null (< edge 0)) do
+                (let* ((base (* edge 3)))
+                  (setq size
+                        (relax-edge (mut heap) (mut positions) (mut distances) (mut parents)
+                                    size from (aref edges base) (aref edges (+ base 1))))
+                  (setq edge (aref edges (+ base 2)))))
+              0))))
+    (if (= found 1)
+        (progn
+          (emit '|distance |)
+          (prin1 (aref distances destination))
+          (terpri)
+          (emit '|path |)
+          (prin1 (route parents origin destination))
+          (terpri))
+        (progn (emit 'unreachable) (terpri)))
+    0))
+
+(defun solve ()
+  (let* ((vertices (try (read-number))) (edges-count (try (read-number)))
+         (origin (try (read-number))) (destination (try (read-number))))
+    (unless (and (< 0 vertices) (null (< edges-count 0))
+                 (vertex-p origin vertices) (vertex-p destination vertices))
+      (error '|invalid graph header|))
+    (let* ((heads (make-array vertices :element-type 'fixnum :initial-element -1))
+           (edges (make-array (* 3 edges-count) :element-type 'fixnum)))
+      (try (load-edges (mut heads) (mut edges) edges-count))
+      (unless (try (data-end-p (mut (standard-input))))
+        (error '|extra input after the declared edges|))
+      (let* ((result (search-route heads edges origin destination)))
+        result))))
+
+(try (solve))

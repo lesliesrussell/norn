@@ -304,3 +304,22 @@ The standard error union is `(defunion io-error
 (io-failure (operation symbol) (code fixnum)))`. A read at end of
 file succeeds with the empty string. File reads are text operations
 and report an I/O error for embedded NUL bytes.
+
+## Typed data input
+
+The streaming operations `read-fixnum`, `read-string`, `enter-list`,
+`leave-list`, and `data-end-p` take one mutable file borrow, including
+`(mut (standard-input))`. All can fail with the built-in union
+`data-error`, whose `data-failure` case contains `file` (string), `line`
+(fixnum, starting at one), and `reason` (symbol). Redirected standard
+input is named `<stdin>`. Use `try` or an exhaustive `handle`.
+
+The operations accept the same whitespace, line comments, decimal fixnums,
+quoted strings, and parenthesis syntax as the Lisp reader. They stream typed
+values directly. Entering or leaving a list consumes its delimiter and
+returns true. Lists may nest. An unmatched close, unexpected EOF inside a
+list, non-fixnum input, integers outside the signed 64-bit range, invalid
+strings, and I/O errors are failures. `data-end-p` skips whitespace and
+comments, returns true at top-level EOF, and reports EOF inside an open list.
+A failed operation does not rewind the file. Closing or dropping a file
+releases its reader state even if a list is still open.

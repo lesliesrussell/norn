@@ -171,6 +171,16 @@ NORN
 link_program "$tmp/reader-tokens.o" "$tmp/reader-tokens"
 python3 tests/reader-tokens.py "$tmp/reader-tokens"
 
+./nornc tests/typed-reader.norn -o "$tmp/typed-reader.o"
+link_program "$tmp/typed-reader.o" "$tmp/typed-reader"
+python3 tests/typed-reader.py "$tmp/typed-reader"
+reject 'unhandled file operation. Use try or handle' <<'NORN'
+(read-fixnum (mut (standard-input)))
+NORN
+reject 'use mut to read or write' <<'NORN'
+(try (read-fixnum (standard-input)))
+NORN
+
 ./nornc -o "$tmp/runtime-type.o" <<'NORN'
 (defun add-one (x) (+ x 1))
 (add-one 'norn)
@@ -593,6 +603,15 @@ if printf '%s\n' '(4)' nil '((1) ("wrong"))' | "$tmp/checked-list" > /dev/null 2
     exit 1
 fi
 grep -F 'element [2][1]: expected a fixnum' "$tmp/error" >/dev/null
+
+cat > "$tmp/shared-typed-tail.norn" <<'NORN'
+(let* ((tail (list 2 3))
+       (mixed (cons (to-sexp 1) (sexp-list-view (to-sexp tail)))))
+  (prin1 (checked-list (list-of fixnum) (to-sexp mixed)))
+  (terpri))
+NORN
+printf '%s\n' '(1 2 3)' > "$tmp/expected"
+check_program "$tmp/shared-typed-tail.norn"
 
 reject 'return type does not match ftype' <<'NORN'
 (declaim (ftype (function (sexp) fixnum) unchecked))

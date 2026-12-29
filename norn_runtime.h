@@ -204,6 +204,10 @@ typedef struct {
     size_t size;
     int interactive;
     int data;
+    int fd;
+    int recover_io;
+    int io_error;
+    size_t list_depth;
     int ch;
     size_t line;
 } Reader;
@@ -220,8 +224,12 @@ static inline void advance(Reader *r) {
     if (r->buffer) {
         if (r->offset == r->size) {
             if (r->interactive && fflush(stdout) == EOF) fail("output write failed");
-            ssize_t count = read_bytes(STDIN_FILENO, r->buffer, READER_BUFFER_SIZE);
-            if (count < 0) fail("source read failed");
+            ssize_t count = read_bytes(r->fd, r->buffer, READER_BUFFER_SIZE);
+            if (count < 0) {
+                if (!r->recover_io) fail("source read failed");
+                r->io_error = errno;
+                count = 0;
+            }
             r->offset = 0;
             r->size = (size_t)count;
         }
@@ -297,33 +305,44 @@ static inline int token_integer(const unsigned char *text, size_t length, int64_
     return 1;
 }
 
+typedef struct { const unsigned char *text; size_t length; } TokenSpan;
+
+static inline TokenSpan scan_buffered_atom(Reader *r) {
+    size_t length = 0;
+    const unsigned char *text = NULL;
+    for (;;) {
+        const unsigned char *start = r->buffer + r->offset - 1;
+        const unsigned char *end = r->buffer + r->size;
+        const unsigned char *stop = start;
+        while (stop != end && !delimiter(*stop)) {
+            if (*stop <= 1 && !r->recover_io) read_error(r, "reserved control byte in source");
+            ++stop;
+        }
+        if (stop != end) {
+            r->offset = (size_t)(stop - r->buffer) + 1;
+            r->ch = *stop;
+            if (!length) {
+                text = start;
+                length = (size_t)(stop - start);
+            } else append_token_bytes(&length, start, (size_t)(stop - start));
+            break;
+        }
+        append_token_bytes(&length, start, (size_t)(stop - start));
+        r->offset = r->size;
+        advance(r);
+        if (delimiter(r->ch)) break;
+    }
+    return (TokenSpan){text ? text : token_scratch, length};
+}
+
 static inline Value read_atom(Reader *r) {
     int escaped = r->ch == '|';
     size_t length = 0;
     const unsigned char *text = NULL;
     if (!escaped && r->buffer) {
-        for (;;) {
-            const unsigned char *start = r->buffer + r->offset - 1;
-            const unsigned char *end = r->buffer + r->size;
-            const unsigned char *stop = start;
-            while (stop != end && !delimiter(*stop)) {
-                if (*stop <= 1) read_error(r, "reserved control byte in source");
-                ++stop;
-            }
-            if (stop != end) {
-                r->offset = (size_t)(stop - r->buffer) + 1;
-                r->ch = *stop;
-                if (!length) {
-                    text = start;
-                    length = (size_t)(stop - start);
-                } else append_token_bytes(&length, start, (size_t)(stop - start));
-                break;
-            }
-            append_token_bytes(&length, start, (size_t)(stop - start));
-            r->offset = r->size;
-            advance(r);
-            if (delimiter(r->ch)) break;
-        }
+        TokenSpan token = scan_buffered_atom(r);
+        text = token.text;
+        length = token.length;
     } else {
         if (escaped) advance(r);
         while (escaped ? r->ch != '|' : !delimiter(r->ch)) {
@@ -620,6 +639,7 @@ static inline Reader *input_reader(void) {
         r.file = stdin;
         struct stat info;
         r.interactive = fstat(STDIN_FILENO, &info) != 0 || !S_ISREG(info.st_mode);
+        r.fd = STDIN_FILENO;
         r.buffer = buffer;
     }
     return &r;

@@ -1096,8 +1096,7 @@ static int copy_checked_list(Value list, uint64_t type, struct WordPair **output
         }
         *tail = new_word_cell(word, NULL, kind);
         tail = &(*tail)->tail;
-        if (compact)
-            list = compact->tail ? (Value){.tag = PAIR, .as.pair = (struct Pair *)compact->tail} : nil();
+        if (compact) list = list_as_sexp((struct Pair *)compact->tail);
         else list = prim_cdr(&list);
         continue;
 
@@ -1273,16 +1272,25 @@ static ArrayOwner *array_owners;
 
 typedef struct NativeFile {
     FILE *stream;
+    const char *path;
+    Reader reader;
+    int readable;
 } NativeFile;
 enum { FILE_OWNER_BIT = 1 };
 typedef struct { uint64_t status, word; } FileResult;
 static int program_argc;
 static char **program_argv;
 
+static void dispose_file(NativeFile *resource) {
+    free(resource->reader.buffer);
+    nr_release_string(resource->path);
+    free_managed(resource);
+}
+
 void nr_file_drop(NativeFile *resource) {
     if (!resource) return;
     fclose(resource->stream);
-    free_managed(resource);
+    dispose_file(resource);
 }
 static void retain_array_element(uint64_t value, int kind) {
     switch (kind) {
@@ -1403,17 +1411,18 @@ static FileResult file_failure(const char *operation, int code, const char *sign
 FileResult nr_file_open(const char *path, int64_t mode, const char *signature) {
     register_managed_cleanup();
     NativeFile *file = allocate_managed(sizeof(*file), MANAGED_FILE);
-    file->stream = fopen(string_text(path), mode == 1 ? "wb" : mode == 2 ? "ab" : "rb");
+    *file = (NativeFile){.stream = fopen(string_text(path), mode == 1 ? "wb" : mode == 2 ? "ab" : "rb"),
+                         .path = path, .readable = mode == 0};
     int code = errno;
-    nr_release_string(path);
     if (!file->stream) {
-        free_managed(file);
+        dispose_file(file);
         return file_failure("open", code, signature);
     }
     return (FileResult){0, (uintptr_t)file};
 }
 FileResult nr_file_read(NativeFile *file, const char *signature) {
-    Reader *reader = file->stream == stdin ? input_reader() : NULL;
+    Reader *reader = file->stream == stdin ? input_reader() :
+                     file->reader.buffer ? &file->reader : NULL;
     size_t used = 0, capacity = 4096;
     char *text = malloc(capacity);
     if (!text) fail("out of memory");
@@ -1429,7 +1438,7 @@ FileResult nr_file_read(NativeFile *file, const char *signature) {
         }
         if (got < available && reader) {
             while (got < available) {
-                ssize_t count = read_bytes(STDIN_FILENO, text + used + got, available - got);
+                ssize_t count = read_bytes(reader->fd, text + used + got, available - got);
                 if (count < 0) {
                     int code = errno;
                     free(text);
@@ -1485,13 +1494,14 @@ FileResult nr_file_write(NativeFile *file, const char *value, const char *signat
 FileResult nr_file_close(NativeFile *file, const char *signature) {
     int result = fclose(file->stream);
     int code = errno;
-    free_managed(file);
+    dispose_file(file);
     if (result == EOF) return file_failure("close", code, signature);
     return (FileResult){0, 1};
 }
 NativeFile *nr_standard_input(void) {
     static NativeFile input;
     input.stream = stdin;
+    input.readable = 1;
     return &input;
 }
 NativeFile *nr_standard_output(void) {
@@ -1499,6 +1509,117 @@ NativeFile *nr_standard_output(void) {
     output.stream = stdout;
     return &output;
 }
+static Reader *typed_data_reader(NativeFile *file) {
+    if (file->stream == stdin) return input_reader();
+    Reader *reader = &file->reader;
+    if (!reader->buffer) {
+        unsigned char *buffer = malloc(READER_BUFFER_SIZE);
+        if (!buffer) fail("out of memory");
+        *reader = (Reader){.file = file->stream, .buffer = buffer, .fd = fileno(file->stream),
+                           .ch = ' ', .line = 1};
+    }
+    return reader;
+}
+
+_Alignas(8) static const char data_stdin_path[] = "<stdin>";
+_Alignas(8) static const char data_stdout_path[] = "<stdout>";
+
+static FileResult data_failure(NativeFile *file, size_t line, const char *reason,
+                               const char *signature) {
+    const char *path = file->path ? file->path : file->stream == stdin ? data_stdin_path : data_stdout_path;
+    nr_retain_string(path);
+    RecordField fields[] = {
+        {"file", 3, (uintptr_t)path},
+        {"line", -1, line},
+        {"reason", -3, (uintptr_t)reason}
+    };
+    NativeRecord *error = nr_record_new("data-error", "data-failure", signature, 3, fields);
+    return (FileResult){1, (uintptr_t)error};
+}
+
+enum DataOperation { READ_FIXNUM, READ_STRING, ENTER_LIST, LEAVE_LIST, DATA_END };
+FileResult nr_data_read(NativeFile *file, uint64_t operation, const char *signature) {
+    if (!file->readable) return data_failure(file, 1, "io-error", signature);
+    Reader *reader = typed_data_reader(file);
+    reader->recover_io = 1;
+    whitespace(reader);
+    size_t line = reader->line;
+    int ch = reader->ch;
+    const char *reason = NULL;
+    uint64_t word = 0;
+    size_t string_length = 0;
+    if (reader->io_error) reason = "io-error";
+    else if (ch == EOF) {
+        if (operation == DATA_END && !reader->list_depth) word = 1;
+        else reason = "unexpected-end";
+    } else {
+        switch (operation) {
+        case READ_FIXNUM:
+            if (delimiter(ch)) reason = "expected-fixnum";
+            else {
+                TokenSpan token = scan_buffered_atom(reader);
+                int64_t value;
+                int kind = token_integer(token.text, token.length, &value);
+                if (kind > 0) word = (uint64_t)value;
+                else reason = kind < 0 ? "integer-out-of-range" : "expected-fixnum";
+            }
+            break;
+        case READ_STRING:
+            if (ch != '"') {
+                reason = "expected-string";
+                break;
+            }
+            advance(reader);
+            while (reader->ch != '"') {
+                if (reader->ch == '\\') advance(reader);
+                if (reader->ch == EOF || reader->ch == 0) {
+                    reason = "invalid-string";
+                    break;
+                }
+                unsigned char byte = (unsigned char)reader->ch;
+                append_token_bytes(&string_length, &byte, 1);
+                advance(reader);
+            }
+            if (!reason) advance(reader);
+            break;
+        case ENTER_LIST:
+            if (ch != '(') reason = "expected-list";
+            else {
+                ++reader->list_depth;
+                advance(reader);
+                word = 1;
+            }
+            break;
+        case LEAVE_LIST:
+            if (!reader->list_depth || ch != ')') reason = "expected-list-end";
+            else {
+                --reader->list_depth;
+                advance(reader);
+                word = 1;
+            }
+            break;
+        case DATA_END:
+            if (ch == ')' && !reader->list_depth) reason = "unexpected-list-end";
+            break;
+        default: fail("invalid data operation");
+        }
+    }
+    if (reader->io_error) reason = "io-error";
+    reader->recover_io = 0;
+    if (reason) return data_failure(file, line, reason, signature);
+    if (operation == READ_STRING) {
+        unsigned char terminator = 0;
+        append_token_bytes(&string_length, &terminator, 1);
+        ValueBuilder builder;
+        start_building_values(&builder);
+        const char *text = read_counted_string((const char *)token_scratch);
+        nr_retain_string(text);
+        finish_building_values(&builder);
+        word = (uintptr_t)text;
+    }
+    return (FileResult){0, word};
+}
+
 struct WordPair *nr_command_line_arguments(void) {
     ValueBuilder builder;
     start_building_values(&builder);
@@ -1672,6 +1793,7 @@ Value *nr_read_sexp(void) {
     reader->data = 1;
 #endif
     Value *result = take_read_value(read_form(reader, 0));
+    reader->data = 0;
     finish_building_values(&builder);
     return result;
 }

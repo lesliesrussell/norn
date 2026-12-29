@@ -1,0 +1,18 @@
+(declaim (ftype (function (string) fixnum :fails io-error) read-path))
+
+(defun read-path (path)
+  (let* ((input (try (open path))))
+    (handle (read-fixnum (mut input))
+      ((data-failure (var file) (var line) (var reason))
+       (progn (prin1 file) (terpri) (prin1 line) (terpri) (prin1 reason) (terpri) 0)))))
+
+(if (null (null (command-line-arguments)))
+    (progn (try (read-path (car (command-line-arguments)))) 0)
+    (progn
+      (try (enter-list (mut (standard-input))))
+      (prin1 (try (read-fixnum (mut (standard-input))))) (terpri)
+      (try (enter-list (mut (standard-input))))
+      (prin1 (try (read-string (mut (standard-input))))) (terpri)
+      (try (leave-list (mut (standard-input))))
+      (try (leave-list (mut (standard-input))))
+      (prin1 (try (data-end-p (mut (standard-input))))) (terpri)))
