@@ -1,6 +1,6 @@
 # Norn and Common Lisp coverage
 
-Norn 0.2.0 plus the additions described here. The inventory uses the checked-in source and test fixtures. The examples were reviewed statically. Examples show the syntax of individual forms. A name such as `step`, `stream`, or `p` stands for a suitably declared function or bound value. File examples that open a resource assume the file exists where required.
+Norn 0.3.0. The inventory uses the checked-in source and test fixtures. The examples were reviewed statically. Examples show the syntax of individual forms. A name such as `step`, `stream`, or `p` stands for a suitably declared function or bound value. File examples that open a resource assume the file exists where required.
 
 **Present** means the operation works in the stated domain. **Partly working** means Norn has the same name or a direct counterpart with a narrower or different contract. **Missing** means source and tests provide no implementation. **Left out on purpose** means the current design explicitly rejects the feature or uses a different model. This inventory covers the language, bundled core, and compiler-recognized hooks. Example-defined functions and compiler implementation helpers are not built-ins.
 
@@ -71,32 +71,44 @@ Some entries are recognized directly by the compiler. A supported direct call do
 
 | Name | One-line Norn example | Coverage and Common Lisp difference |
 |---|---|---|
-| `+` | `(+ 2 3)` | Partly working. Any number of signed 64-bit integers. Zero arguments yield zero. Overflow is fatal, including intermediate overflow. |
-| `-` | `(- 0 3)` | Partly working. One or more signed 64-bit integers. Unary subtraction negates and longer chains fold left. Overflow is fatal. |
-| `*` | `(* 2 3)` | Partly working. Any number of signed 64-bit integers. Zero arguments yield one. Intermediate overflow is fatal. |
-| `/` | `(/ -7 2)` | Partly working. Returns the integer quotient truncated toward zero, `-3`, instead of a Common Lisp ratio. |
-| `truncate` | `(truncate -7 2)` | Partly working. Two integer operands and only the quotient. No optional divisor or second remainder value. |
-| `<` | `(< 2 3)` | Partly working. One or more integers, with adjacent strict comparisons. Other real types are absent. |
-| `=` | `(= 2 2)` | Partly working. One or more integers. All must be equal. Mixed numerical types are absent. |
-| `>` | `(> 3 2 1)` | Partly working. One or more integers, with adjacent strict comparisons. |
-| `>=` | `(>= 3 3 2)` | Partly working. One or more integers, with direct greater-or-equal comparisons. |
-| `<=` | `(<= 1 1 2)` | Partly working. One or more integers, with direct less-or-equal comparisons. |
-| `/=` | `(/= 1 2 3)` | Partly working. One or more integers, comparing all pairs for distinctness. |
+| `+` | `(+ 2 0.5)` | Partly working. Any number of integers or floats. Zero arguments yield zero. Integer-only calls check intermediate overflow. |
+| `-` | `(- 0.5)` | Partly working. One or more integers or floats. Unary subtraction negates and longer chains fold left. Integer-only calls check overflow. |
+| `*` | `(* 2 0.5)` | Partly working. Any number of integers or floats. Zero arguments yield one. Integer-only calls check intermediate overflow. |
+| `/` | `(/ -7 2.0)` | Partly working. Binary IEEE division requires at least one float. Two integers are a compile error. Use `truncate` for an integer quotient. |
+| `truncate` | `(truncate -7 2)` | Partly working. Returns the signed 64-bit quotient toward zero, with an optional divisor and no secondary remainder. Nonfinite or out-of-range results are errors. |
+| `floor` | `(floor -3.1)` | Partly working. Returns the signed 64-bit quotient rounded down, with an optional divisor and no remainder value. |
+| `ceiling` | `(ceiling -3.1)` | Partly working. Returns the signed 64-bit quotient rounded up, with an optional divisor and no remainder value. |
+| `round` | `(round 2.5)` | Partly working. Returns the signed 64-bit quotient rounded to nearest, halfway to even, with an optional divisor and no remainder value. |
+| `float` | `(float 3)` | Partly working. Converts an integer to binary64 or returns its float operand. No prototype argument. |
+| `sqrt` | `(sqrt 9)` | Partly working. Computes a binary64 square root, including IEEE NaN outside the real domain. |
+| `expt` | `(expt 2 3)` | Partly working. Computes a binary64 power for integer or float operands. |
+| `exp` | `(exp 1)` | Partly working. Computes the binary64 natural exponential. |
+| `log` | `(log 2)` | Partly working. Computes the binary64 natural logarithm. The optional CL base is absent. |
+| `sin` | `(sin 0.5)` | Partly working. Computes binary64 sine in radians. |
+| `cos` | `(cos 0.5)` | Partly working. Computes binary64 cosine in radians. |
+| `tan` | `(tan 0.5)` | Partly working. Computes binary64 tangent in radians. |
+| `atan` | `(atan 1.0 1.0)` | Partly working. Computes a binary64 arctangent in radians, with optional second operand in CL argument order. |
+| `<` | `(< 1 1.5 2)` | Partly working. One or more integers or floats, with adjacent strict comparisons. |
+| `=` | `(= 2 2.0)` | Partly working. One or more integers or floats. All must compare equal. |
+| `>` | `(> 3 2.5 1)` | Partly working. One or more integers or floats, with adjacent strict comparisons. |
+| `>=` | `(>= 3 3.0 2)` | Partly working. One or more integers or floats, with adjacent greater-or-equal comparisons. |
+| `<=` | `(<= 1 1.0 2)` | Partly working. One or more integers or floats, with adjacent less-or-equal comparisons. |
+| `/=` | `(/= 1 2.5 3)` | Partly working. One or more integers or floats, comparing all pairs for distinctness. |
 | `not` | `(not nil)` | Present, direct calls expand to `null`. |
-| `1+` | `(1+ 4)` | Partly working. Inlined checked fixnum increment. |
-| `1-` | `(1- 4)` | Partly working. Inlined checked fixnum decrement. |
-| `min` | `(min 3 1 2)` | Partly working. One or more fixnums. |
-| `max` | `(max 3 1 2)` | Partly working. One or more fixnums. |
-| `abs` | `(abs -7)` | Partly working. Fixnums only. The absolute value of the minimum fixnum overflows. |
-| `zerop` | `(zerop 0)` | Partly working. Fixnums only. |
-| `plusp` | `(plusp 2)` | Partly working. Fixnums only. |
-| `minusp` | `(minusp -2)` | Partly working. Fixnums only. |
+| `1+` | `(1+ 4)` | Partly working. Inlined checked integer or IEEE float increment. |
+| `1-` | `(1- 4)` | Partly working. Inlined checked integer or IEEE float decrement. |
+| `min` | `(min 3 1 2)` | Partly working. One or more integers or floats, with NaN propagation. |
+| `max` | `(max 3 1 2)` | Partly working. One or more integers or floats, with NaN propagation. |
+| `abs` | `(abs -7.5)` | Partly working. Works on integers and floats. The absolute value of the minimum fixnum overflows. |
+| `zerop` | `(zerop 0)` | Partly working. Accepts integers and floats. |
+| `plusp` | `(plusp 2)` | Partly working. Accepts integers and floats. |
+| `minusp` | `(minusp -2)` | Partly working. Accepts integers and floats. |
 | `evenp` | `(evenp -4)` | Present for Norn integers. |
 | `oddp` | `(oddp -3)` | Present for Norn integers. |
 | `mod` | `(mod -7 3)` | Partly working. Fixnum remainder with the divisor's sign, giving 2 here. |
 | `rem` | `(rem -7 3)` | Partly working. Fixnum remainder with the dividend's sign, giving -1 here. |
-| `eq` | `(eq 42 42)` | Partly working. Alias of Norn `eql`. Integers compare by value and symbols by spelling, with identity for reference objects. |
-| `eql` | `(eql 'name 'name)` | Partly working. Same-kind integer value or symbol spelling. Reference objects compare by identity. No CL character/number tower or distinct same-spelled package symbols. |
+| `eq` | `(eq 42 42)` | Partly working. Alias of Norn `eql`. Numbers of the same type compare by value and symbols by spelling, with identity for reference objects. |
+| `eql` | `(eql 'name 'name)` | Partly working. Same-kind numeric value or symbol spelling. Float NaNs compare unequal and signed zeros compare equal. Reference objects compare by identity. |
 | `equal` | `(equal '(1 "x") '(1 "x"))` | Partly working. Recurses through list contents and compares string content. Other supported objects use Norn `eql` behavior. No Common Lisp pathname or bit-vector cases. |
 | `cons` | `(cons 1 '(2 3))` | Partly working. The tail must be a proper list or `nil`. Cells are immutable. |
 | `car` | `(car '(1 2))` | Present for proper lists and `nil`. No dotted-cell input. Typed lists may return an unboxed element. |
@@ -125,18 +137,21 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `every` | `(every #'oddp '(1 3))` | Present for one or several proper lists and stops at the shortest. Empty input returns `t`. |
 | `some` | `(some #'oddp '(2 3))` | Present for one or several proper lists. Returns the first non-`nil` predicate result, or `nil`. |
 | `count-if` | `(count-if #'evenp '(1 2 4))` | Partly working. Counts matches in a proper list. No keyword options. |
-| `sort` | `(sort '(3 1 2) #'<)` | Partly working, with a deliberate difference. Stable merge sort returns a new list and leaves the original spine intact. Common Lisp `sort` can mutate and is not required to be stable. No sequence or `:key` options. |
+| `sort` | `(sort '(3 1 2) #'<)` | Partly working, with a deliberate difference. Stable merge sort returns a new list and leaves the original spine intact. Common Lisp `sort` can mutate and is not required to be stable. No sequence or `:key` options. With `#'<`, signed zeros tie and NaNs are unordered. |
 | `null` | `(null nil)` | Present. Tests `nil`. |
 | `consp` | `(consp '(1))` | Present for nonempty lists, including typed lists. Norn has no independently constructible dotted cons. |
 | `symbolp` | `(symbolp nil)` | Present within Norn's symbol domain, including `nil`. |
 | `integerp` | `(integerp -3)` | Present within Norn's signed 64-bit integer domain. |
+| `floatp` | `(floatp 3.0)` | Present for Norn binary64 values. |
 | `stringp` | `(stringp "norn")` | Present for Norn strings. |
 | `string=` | `(string= "Norn" "norn")` | Partly working. Two actual strings, whole-string byte comparison, case-sensitive. No CL string designators or range keywords. |
 | `string-byte` | `(string-byte "é" 0)` | Present, Norn extension. Returns the unsigned byte at a zero-based position. Out-of-range positions are fatal. |
 | `subseq` | `(subseq "abc" 1 3)` | Partly working. String only. Returns a fresh string from a half-open byte range, with optional end. Common Lisp uses sequence element indices. |
-| `join-strings` | `(join-strings (checked-list (list-of string) (to-sexp '("a" "b"))))` | Present, Norn extension. Joins a typed list of strings in one allocation, without a separator. |
+| `join-strings` | `(join-strings '("a" "b"))` | Present, Norn extension. Joins a typed list of strings in one allocation, without a separator. |
 | `integer-to-string` | `(integer-to-string -42)` | Present, Norn extension. Returns the signed decimal spelling of a fixnum. |
 | `parse-integer` | `(try (parse-integer "-42"))` | Partly working. Requires one complete signed decimal fixnum with no whitespace or trailing bytes. Returns a typed failure, with no secondary position value or CL keyword arguments. |
+| `float-to-string` | `(float-to-string -0.0)` | Present, Norn extension. Uses the shortest round-trip float spelling, preserving the sign of zero. NaN payloads are outside the text contract. |
+| `parse-float` | `(try (parse-float "2.5e-3"))` | Present, Norn extension. Requires one complete float token and returns a typed failure for invalid text. |
 | `funcall` | `(funcall #'step 7)` | Partly working. The callee is a function value with a statically determined signature or an explicit checked conversion from mixed data. No arbitrary runtime symbol designator. |
 | `apply` | `(apply #'sum-rest 0 (checked-list (list-of fixnum) '(1 2)))` | Partly working. Requires an exact signature with a declared rest parameter. The final list supplies compatible rest elements. Fixed arguments must be explicit. No general application to fixed-arity functions using elements of the final list. |
 | `read`, form mode | `(read)` | Partly working. Reads one form from stdin. Returns a distinguished EOF value. No stream, EOF-option, recursive-p or readtable arguments. |
@@ -146,7 +161,7 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `error` | `(error 'invalid-input)` | Partly working. Fatal, with a quoted symbol message. No condition designator, format arguments, handler stack, or restart protocol. |
 | `gensym` | `(gensym)` | Partly working. No arguments. Compiler/runtime use generated names in an internal namespace. No prefix, numeric argument, or `*gensym-counter*` interface. |
 | `macroexpand` | `(macroexpand '(when t 1))` | Partly working. Repeated outer expansion in the active or installed macro context. No environment argument or secondary changed-p result. |
-| `make-array` | `(make-array 3 :element-type 'fixnum :initial-element 4)` | Partly working. One-dimensional fixed-size owned array with required literal element type. Only fixnums default to zero. No multidimensional, displaced, adjustable or fill-pointer options, or `:initial-contents`. |
+| `make-array` | `(make-array 3 :element-type 'float)` | Partly working. One-dimensional fixed-size owned array with required literal element type. Fixnums and floats have zero defaults. No multidimensional, displaced, adjustable, fill-pointer, or `:initial-contents` options. |
 | `aref` | `(aref a 0)` | Partly working. One bounds-checked index into an owned/borrowed Norn array. No rank-polymorphic indexing or string access. |
 | `length` | `(length a)` | Partly working. Counts elements in proper lists, returns array length, or reads a string’s stored byte length. |
 | `open` | `(try (open "out.txt" :write))` | Partly working. String path, default read or literal `:write`/`:append`, unique file owner, typed `io-error`. No Common Lisp pathname/stream designators, keyword option list or binary modes. |
@@ -157,6 +172,7 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `standard-output` | `(try (write (mut (standard-output)) "ok"))` | Present, Norn extension. Process-owned endpoint, not a first-class stream owner or dynamically bound CL variable. |
 | `command-line-arguments` | `(command-line-arguments)` | Present, Norn extension. Typed list of strings excluding the executable name. ANSI Common Lisp has no portable equivalent. |
 | `read-fixnum` | `(try (read-fixnum (mut stream)))` | Present, Norn extension. Streaming decimal signed 64-bit token or `data-error`. |
+| `read-float` | `(try (read-float (mut stream)))` | Present, Norn extension. Reads one float token or returns `data-error`. |
 | `read-string` | `(try (read-string (mut stream)))` | Present, Norn extension. Streaming quoted string with reader escapes or `data-error`. |
 | `enter-list` | `(try (enter-list (mut stream)))` | Present, Norn extension. Consumes an opening delimiter and increments reader nesting. |
 | `leave-list` | `(try (leave-list (mut stream)))` | Present, Norn extension. Consumes a closing delimiter for the current list. |
@@ -177,7 +193,7 @@ Some entries are recognized directly by the compiler. A supported direct call do
 
 List operations specialize for concrete element types and continue to accept mixed lists. Suffixes, filters, concatenation of lists with a common element type, and sorting preserve that type. `mapcar` uses the callback result type when it can store it in a typed list. Callbacks may declare concrete parameters, and ordinary lambdas can infer their parameter types from the inputs. Direct references to primitive operators get adapters where needed. Operations such as `find`, `position`, and `some` use mixed results when they can return either a value or `nil`. When a typed accessor promises an element, accessing an absent element reports an empty typed list. Mixed accessors retain the `nil` result.
 
-Direct arithmetic and comparison calls evaluate every operand once, left to right, before combining values. Two-operand calls use the original binary lowering.
+Direct arithmetic and comparison calls evaluate every operand once, left to right, before combining values. Two-operand integer arithmetic and comparisons retain their checked lowering, apart from `/`. Mixed numeric calls promote integers to binary64. Numeric equality and ordered comparisons involving NaN return false. `/=` treats NaN as unequal to every value.
 
 Evidence: [generic lists and contextual literals](tests/generic-lists.norn), [randomized and million-element list fixtures](tests/everyday-lists.py), [list algorithms](core-library.norn), [operator tests](tests/operators.norn), [native signatures](bootstrap.norn), [primitive definitions](norn_runtime.h), [ownership and arrays](tests/owned-arrays.norn), [rest calls](tests/rest-parameters.norn), [shared tails](tests/shared-list-random.norn), [typed-reader tests](tests/typed-reader.py), [specialization](tests/specialization.norn).
 
@@ -187,11 +203,12 @@ Evidence: [generic lists and contextual literals](tests/generic-lists.norn), [ra
 |---|---|---|
 | `integer` | `(the integer -7)` | Partly working. Signed 64-bit only. No bignums or parameterized integer intervals. |
 | `fixnum` | `(the fixnum 9223372036854775807)` | Partly working. Alias of `integer` in annotations. Unlike Common Lisp it does not select a proper subset of the language's integers. Boxing is an implementation detail. |
+| `float` | `(the float -0.5)` | Partly working. One IEEE 754 binary64 type, stored in a machine word in typed code and a counted box in mixed data. |
 | `boolean` | `(the boolean t)` | Present for `nil`/`t`, with a native word representation. |
 | `symbol` | `(the symbol 'name)` | Partly working. Names without packages or symbol property lists, with byte spelling and reader case rules. |
 | `string` | `(the string "norn")` | Partly working. Immutable length-prefixed byte text, including zero bytes. Indices and lengths count UTF-8 bytes. No separate character type or mutable character array. |
 | `list` | `(the list (sexp-list-view '(1 "two")))` | Partly working. Empty or proper immutable shared list. No dotted/cyclic cons structures. |
-| `(list-of T)` | `(the (list-of fixnum) nil)` | Present, Norn constructor. Concrete elements are integers, booleans, symbols, strings, or recursively supported typed lists. `(list-of sexp)` normalizes to `list`. |
+| `(list-of T)` | `(the (list-of fixnum) nil)` | Present, Norn constructor. Concrete elements are integers, floats, booleans, symbols, strings, or recursively supported typed lists. `(list-of sexp)` normalizes to `list`. |
 | `sexp` | `(the sexp (to-sexp 7))` | Present, Norn mixed-value type. Supports the runtime's tagged data and explicitly boxed concrete functions and records. No owned file or array. |
 | `function` | `(declaim (type function *callback*))` | Partly working. The bare annotation is recognized, but exact signatures govern typed invocation. It is not a dynamic CL function-designator interface. |
 | `(function (...) result)` | `(the (function (fixnum) fixnum) #'step)` | Partly working. Exact parameter/result contract with optional final rest element type and `:fails ErrorUnion`. No CL multiple-value or full lambda-list type specifiers. |
@@ -206,6 +223,7 @@ Evidence: [generic lists and contextual literals](tests/generic-lists.norn), [ra
 | `(option T)` | `(the (option fixnum) (make-none (fixnum)))` | Present, built-in union with `none` and `some`. Not a Common Lisp standard type. |
 | `io-error` | `(the io-error (make-io-failure 'open 2))` | Present, built-in union containing `io-failure` with operation and numeric code. CL uses conditions such as `file-error`, not this return type. |
 | `parse-integer-error` | `(make-invalid-integer "1.5")` | Present, built-in union with `invalid-integer` and `integer-out-of-range` cases carrying the original input string. |
+| `parse-float-error` | `(make-invalid-float "1/2")` | Present, built-in union. The `invalid-float` case carries the original text. |
 | `data-error` | `(the data-error (make-data-failure "<stdin>" 1 'expected-fixnum))` | Present, built-in union containing `data-failure` with file, line, and reason. |
 
 Each declaration generates a type predicate, for example `(point-p p)`. A struct also generates a positional constructor `(make-point 1 2)`, a reader per field `(point-y p)`, and a named-field copy `(copy-point p :y 9)`. Each union case gets its constructor and field readers, for example `(make-circle 2)` and `(circle-r c)` for a `shape` value. Built-in generated names follow the same rule:
@@ -321,9 +339,8 @@ The comparison below groups common operations by implementation dependency. **No
 | `eval-when`, `locally`, `load-time-value`, `proclaim`, `deftype`, `defconstant` | Missing. Norn supports fixed compile-time declarations and its own macro evaluator. | Compiler support for equivalent phase, type, or constant semantics. Some lexical conveniences can be macros. |
 | `eval`, `compile`, `compile-file`, `load`, REPL/environment introspection | Missing as language APIs. `nornc` compiles files externally and macro evaluation is internal. | A restricted evaluator for list syntax can be written in Norn. Full native compilation, loading, or Lisp environments need compiler/runtime or host integration. |
 | `defpackage`, `in-package`, `intern`, `find-symbol`, `symbol-name`, `make-symbol`, `keywordp`, `export`, `use-package`. Property lists `get`, `remprop` | Missing. Norn resolves symbol spelling without CL packages or public symbol metadata. | Compiler/runtime for symbols and package identity. Application namespaces or symbol-to-value associations can use records/lists. |
-| `floor`, `ceiling`, `round` | Missing as bundled operators. Only the checked integer operators and truncating divide are supplied. | Norn library for signed 64-bit inputs where results fit. Full numeric domains and secondary quotient/remainder return values need runtime/ABI changes. |
 | `ash`, `logand`, `logior`, `logxor`, `lognot`, `ldb`, `dpb`, `random`, `make-random-state` | Missing. No native bit operations or random-state primitives. | Some integer operations and deterministic generators can be encoded using arithmetic. Native word operations, host entropy, and CL state semantics need primitives/runtime. |
-| Bignums, ratios, floats, complex values, `number`, `real`, `rational`, `float`, `complex`, `expt`, `sqrt`, `sin` and numeric coercion | Missing beyond Norn's single integer representation. Unescaped numeric-looking tokens that are not integers are reader errors. Escape an intended symbol as `|1.5|`. | Runtime/reader/compiler for native values, arithmetic and literals. Software arithmetic over Norn lists/records is possible with a different API. |
+| Bignums, ratios, complex values, the number tower, and additional float formats | Missing. Norn provides signed 64-bit integers and one binary64 float type. | Runtime, reader, and compiler for native types and arithmetic. Software arithmetic over lists or records is possible with a different API. |
 | `character`, `#\a`, `char`, `char-code`, `code-char`, `char=`, `char-upcase`, `alpha-char-p` | Missing. String access returns bytes as integers. | Runtime/reader for compatible character values and access. An application can encode characters as integers. |
 | `string` conversion, `make-string`, `string-upcase`, `string-downcase`, `string-trim`, `string-equal`, `string<` and generic concatenation | Missing. Stored byte length, indexing, subsequences and typed-list joining are available. | General character construction and Common Lisp character semantics need runtime support. Specific byte-oriented comparisons can be written in Norn. |
 | `array`, `vector`, `simple-vector`, `bit-vector`, `vector` constructor, `svref`, `fill-pointer`, `vector-push`, `adjust-array`, `array-dimensions` | Missing as CL types/APIs. `array-of` is fixed-size, one-dimensional and uniquely owned. | Norn library for one-dimensional fixed-size algorithms and manually flattened indexing. General ranks, shared arrays, resizing, displacement and fill pointers need compiler/runtime changes. |
@@ -345,7 +362,7 @@ Examples of user-space translations are in the [core macro library](core-macros.
 
 The per-item tables above identify the shared names with changed contracts. The following differences cut across several names and matter when porting programs.
 
-- **Reader names and tokens.** Norn's ordinary reader folds unescaped names to lowercase, Common Lisp's standard readtable upcases them, and bars preserve spelling in Norn. Colons have no Common Lisp package/keyword semantics, although literal tokens such as `:write`, `:append`, `:when` and `:element-type` are recognized in the corresponding forms. A token like `cl:car` does not designate Common Lisp's `CAR`. Norn recognizes only signed decimal integer tokens as numbers. Bar escaping and string escapes use Norn's byte reader, not a configurable Common Lisp readtable. [Norn reader](norn_runtime.h) · [Common Lisp character syntax](https://www.lispworks.com/documentation/HyperSpec/Body/02_ad.htm)
+- **Reader names and tokens.** Norn's ordinary reader folds unescaped names to lowercase, Common Lisp's standard readtable upcases them, and bars preserve spelling in Norn. Colons have no Common Lisp package/keyword semantics, although literal tokens such as `:write`, `:append`, `:when` and `:element-type` are recognized in the corresponding forms. A token like `cl:car` does not designate Common Lisp's `CAR`. Norn recognizes signed decimal integers, decimal/exponent binary64 tokens, and `+inf.0`, `-inf.0`, and `+nan.0`. Unsupported numeric-looking tokens such as `1/2` are errors. Escape numeric spellings with bars to use them as symbols. Bar escaping and string escapes use Norn's byte reader, not a configurable Common Lisp readtable. [Norn reader](norn_runtime.h) · [Common Lisp character syntax](https://www.lispworks.com/documentation/HyperSpec/Body/02_ad.htm)
 - **Truth and single results.** The usual `nil` truth rule remains, including truth for integer zero. Norn's `if`, `progn`, `cond`, `and`, `or`, `let`, `let*`, `when`, `unless`, function calls, and macro expansion carry one result. Common Lisp can propagate multiple values through relevant positions. [Norn core macros](core-macros.norn) · [Common Lisp evaluation](https://www.lispworks.com/documentation/HyperSpec/Body/03_ab.htm)
 - **Object identity and mutation.** `eq`, `eql`, and `equal` use Norn's word/boxed representations as described above. `cons`, `list`, `car`, `cdr`, `append`, `consp`, and the `list` type never expose the general mutable/dotted CL list model. Norn also rejects shared mutable captures that could form cycles, restrictions that affect `lambda`, `let`, `setq`, and `setf`. [Norn reference counting and typed lists](DESIGN.md)
 - **Functions and globals.** A named call uses the separate function namespace, but `function`, `funcall`, `apply`, `lambda`, `defun`, `labels`, and `ftype` operate under Norn's arity, representation and ownership checking. `defvar` and `defparameter` create plain global storage, not dynamic special bindings. Quoted function-name symbols are not general runtime designators. [Norn type and ownership checks](bootstrap.norn)

@@ -22,7 +22,8 @@ For larger programs with sample inputs, see the [data-processing examples](examp
 
 ## Common Lisp-style subset
 
-- Signed 64-bit integers, symbols, proper lists, and lexical closures.
+- Signed 64-bit integers, IEEE 754 binary64 floats, immutable byte strings,
+  symbols, proper lists, and lexical closures.
   `nil` is the empty list and the only false value. The reader folds
   unescaped names to lowercase and preserves names enclosed in vertical bars.
   A semicolon starts a comment.
@@ -40,10 +41,15 @@ For larger programs with sample inputs, see the [data-processing examples](examp
   return the last value. `if` evaluates one branch, and `cond` selects the
   first true clause. A test-only `cond` clause returns its test value.
 - `quote` and `'` produce literal data. `list`, `cons`, `car`, and `cdr`
-  work on proper lists. `(car nil)` and `(cdr nil)` return `nil`.
-- `+`, `-`, `*`, `/`, and `truncate` take two integers. Integer division
-  truncates toward zero. `=` and `<` compare integers. `eq` and `eql`
-  compare integers and symbols by value and lists and functions by identity.
+  work on proper lists. A homogeneous quote defaults to a typed list.
+  `(car nil)` and `(cdr nil)` return `nil` in a mixed context. Accessing a
+  missing element of a typed list raises an error.
+- `+`, `-`, `*`, and the numeric comparisons accept integers and floats.
+  `(/ 3 2.0)` returns `1.5`. Use `(truncate 3 2)` for the integer
+  quotient. `eq` and `eql` compare numbers of the same type and symbols by
+  value, and lists and functions by identity.
+- String lengths and positions count UTF-8 bytes. `length` also works on
+  lists and arrays. Use `string-byte` for byte access and `subseq` for slices.
 - `read` reads a form, `end-of-input-p` recognizes end of input, `prin1`
   writes a value, and `terpri` writes a newline. The compiler uses `emit`
   and `emit-c-string` to write output fragments.
@@ -64,7 +70,7 @@ Typed functions check arguments and return values, including calls through
 function values with a declared signature. A function or lambda can also
 declare parameter types with `(declare (type integer x))`. Guard a mixed
 `sexp` with a predicate such as `integerp` or `consp` before using it as a
-scalar or list. Eligible integer and boolean functions use machine words in
+scalar or list. Eligible integer, float, and boolean functions use machine words in
 their native bodies and box at the boundary with mixed-data code. The
 remaining boxed paths and unannotated expressions are part of the unfinished
 static-type migration.
@@ -83,8 +89,8 @@ the word-lowered paths and which paths still use values with runtime tags.
 
 Lists are immutable and can be shared through bindings, function calls,
 closures, and macro expansions. Assignment changes a variable's binding.
-`setf` supports variable places. The arena releases allocations together on
-exit. The ownership pass is retained for future owned resources.
+`setf` supports variable places. The native runtime uses reference counting for shared values, and the
+compiler checks ownership for resources such as arrays and files.
 
 `defmacro` receives unevaluated forms. Its body runs at compile time and can
 call Norn functions, destructure parameters, and collect forms with `&rest`
@@ -124,8 +130,7 @@ function values and calls with a different arity also discard the outgoing
 machine frame. The tests run 100 million self-recursive and 100 million
 mutually recursive calls with a 256 KiB stack.
 
-The arena still holds heap allocations until exit. Constant stack space
-therefore does not imply constant heap usage for a loop that allocates.
+Constant stack space does not bound the size of data that a loop keeps live.
 
 ## Bootstrap
 
@@ -138,7 +143,7 @@ for stage 2. The installed `nornc` is stage 2.
 just build-stage2
 ./build/norn-stage2 bootstrap.norn -o /tmp/norn-stage3.o
 cmp build/norn-stage2.o /tmp/norn-stage3.o
-cc /tmp/norn-stage3.o build/norn-driver.o -o /tmp/norn-stage3
+cc -Wl,-dead_strip /tmp/norn-stage3.o build/norn-driver.o -o /tmp/norn-stage3
 ```
 
 `just check` verifies the byte-for-byte object fixed point and tests native

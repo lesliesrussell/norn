@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- IEEE 754 binary64 floats work in typed and mixed code, including arrays, lists, records, unions, closures, and generics. Arithmetic and comparisons promote integers when used with floats. Float math, integer rounding, shortest round-trip printing, and typed float parsing and streaming reads are available.
+- Variadic arithmetic and comparisons, numeric predicates and helpers, and the `incf`, `decf`, `push`, `pop`, `case`, `flet`, and `prog1` forms.
+- Generic proper-list operations for access, mapping, reduction, search, filtering, concatenation, and stable non-destructive sorting. The compiler infers callback signatures and specializes the list functions in use.
+- Constant-time string length, byte indexing, substrings, joining, and signed 64-bit integer conversion with typed parse errors.
+
+### Breaking changes
+
+- `/` on two integers is a compile error. Use `(truncate a b)` for an integer quotient or `(/ (float a) b)` for IEEE floating-point division. Update old references to integer division as well.
+- Numeric-looking tokens are checked in source, macro input, and data readers. Previously symbolic spellings such as `1.5`, `-0.5`, and `1e5` now denote floats. `+inf.0`, `-inf.0`, and `+nan.0` are reserved float spellings. Unsupported forms such as `1/2`, `.5`, and `.5.` are reader errors. Use vertical bars, as in `|1.5|` or `|1/2|`, to keep the symbol spelling. Names such as `1+`, `1-`, and `...` remain symbols.
+- Quoted proper lists use the type expected at their use site. A homogeneous quote such as `'(1 2)` defaults to a typed list, which can change type inference and select typed operations. Use an explicit mixed-data context such as `(the list '(1 2))` when needed. Macro quotes remain mixed syntax. Accessing a missing element of a typed list with `car`, `first`, `second`, `third`, or `nth` raises an error where mixed-list access returns `nil`. Check for an empty list or an out-of-range index first.
+- Strings carry a byte length and can contain embedded zero bytes, which are preserved by string operations and file I/O. File paths that contain a zero byte return an I/O error. Lengths and indices count UTF-8 bytes. Rebuild previously compiled objects for the updated runtime representation.
+
+### Fixed
+
+- Restored the historical two-argument mixed-list `append` call and repaired the arena rebuild and array benchmark runners.
+- Reduced seed primitive resolution overhead and shortened the typed integer reader's common path.
+- The test guard keeps the single-job lock and memory limits while timing each executable separately from the enclosing suite.
+
 ## 0.2.0
 
 ### Added
