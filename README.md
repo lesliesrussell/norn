@@ -1,7 +1,36 @@
 # Norn
 
 Norn is a self-hosting compiler for a small Common Lisp-style language. Before 1.0, any release may change the language.
-Run `just` to list recipes. On macOS, build the compiler and then compile and link a program in one command:
+
+## Install with Homebrew
+
+On macOS, install the Xcode Command Line Tools and use the
+[Norn Homebrew tap](https://github.com/lesliesrussell/homebrew-norn).
+
+```sh
+brew tap lesliesrussell/norn
+brew trust --formula lesliesrussell/norn/norn
+brew install lesliesrussell/norn/norn
+nornc --version
+```
+
+The trust step applies to Homebrew versions that require explicit trust for
+third-party formulae. Homebrew links `nornc` into its `bin` directory and
+installs the matching runtime in the formula's private `libexec` directory.
+
+```sh
+printf '(prin1 (+ 20 22))\n(terpri)\n' > hello.norn
+nornc hello.norn -o hello
+./hello
+```
+
+The program prints `42`.
+
+## Build from source
+
+On macOS, install the Xcode Command Line Tools, `just`, and Python 3.
+From a checkout, run `just` to list recipes, or build the compiler and
+compile the smoke example.
 
 ```sh
 just build
@@ -15,7 +44,8 @@ An output ending in `.o` produces a Mach-O object for separate linking.
 Omit `-o` to print LLVM IR. Omit the input filename or use `-` to read
 standard input. `NORN_CC` selects the Clang driver, and `NORN_ARCH`
 selects arm64 or x86-64. Executable output uses `build/norn-runtime.o`
-relative to the compiler by default. Set `NORN_RUNTIME` to use a different
+relative to the compiler by default. The Homebrew formula keeps that layout
+inside `libexec`. Set `NORN_RUNTIME` to use a different
 runtime object, including one built for a cross-compilation target.
 
 For larger programs with sample inputs, see the [data-processing examples](examples/README.md).
