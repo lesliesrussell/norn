@@ -899,6 +899,26 @@ Value *nr_list_car(struct Pair *list) {
     Value value = list_as_sexp(list);
     return box(prim_car(&value));
 }
+struct Pair *nr_peek_list(Value *word) {
+    return list_view(sexp_value(word));
+}
+struct Pair *nr_borrowed_list_cdr(struct Pair *list) {
+    if (!list) return NULL;
+    struct Pair *tail;
+    if ((uintptr_t)list & 1) {
+        struct WordPair *next = ((struct WordPair *)((uintptr_t)list & ~(uintptr_t)1))->tail;
+        tail = next ? (struct Pair *)((uintptr_t)next | 1) : NULL;
+    } else if (is_compact_pair(list)) {
+        tail = (struct Pair *)compact_cell(list)->tail;
+    } else if (is_source_node(list)) {
+        SourceNode *next = source_node(list)->sibling;
+        tail = next ? next->view.as.pair : NULL;
+    } else {
+        tail = list_view(rest(list_as_sexp(list)));
+    }
+    nr_mixed_list_retain(tail);
+    return tail;
+}
 struct Pair *nr_list_cons(Value *head, struct Pair *tail) {
     return make_mixed_pair(head, tail);
 }

@@ -69,3 +69,13 @@ Mixed-list count operations dispatch on the view pointer. Compact
 `car` returns the existing head word, and `cdr` passes the
 existing spine pointer. Releasing a shared word cell skips queue
 drain when there is no work. The comparison emitted byte-identical IR.
+
+The next lowering change borrows immutable local operands of list
+projections, predicates and comparisons. A projection from a held
+`sexp` list checks the list and uses a borrowed view. `car` still
+retains a head returned as an owned result, and `cdr` retains a tail
+that escapes the operation. Mixed runtime primitives can also read a
+held `sexp` operand directly.
+
+This brought rebuilt IR time to **0.324 s** versus **0.169 s**
+for the arena binary, or **1.92×**, with byte-identical IR.
