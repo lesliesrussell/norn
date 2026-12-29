@@ -22,7 +22,7 @@ def instrument_ir(ir, source):
         match = re.match(r"define .*@([^ (]+)\(", line)
         if match:
             symbol = match[1]
-            function = re.fullmatch(r"norn_function_(\d+)", symbol)
+            function = re.fullmatch(r"norn_(?:function|borrowed)_(\d+)", symbol)
             if function and int(function[1]) < len(slots):
                 names.append(slots[int(function[1])])
             else:

@@ -90,3 +90,11 @@ frame. Calls needing to transfer ownership use the owned entry.
 In ten interleaved runs the borrowed variant measured **0.289 s** versus
 **0.327 s** with intrinsic borrowing alone and **0.168 s** for the arena
 compiler. That is a 12% improvement to **1.72×**, with byte-identical IR.
+
+Inlining the common mixed-word count path saved another 6% in an
+interleaved run (0.304 s to 0.286 s). The generated helpers skip
+immediate integers and reuse the existing typed-cell count helpers
+for tagged list words. Other words and last-owner list releases still
+use the runtime path. An independent experiment specializing predicate
+calls in C had a gain under 1%, within run-to-run variation, and was
+dropped.
