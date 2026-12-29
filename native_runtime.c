@@ -832,8 +832,32 @@ struct Pair *nr_print_mixed_list(struct Pair *list) {
     return list;
 }
 
-void nr_mixed_list_retain(struct Pair *list) { retain_value(list_as_sexp(list)); }
-void nr_mixed_list_release(struct Pair *list) { release_value(list_as_sexp(list)); }
+void nr_mixed_list_retain(struct Pair *list) {
+    const uintptr_t bits = (uintptr_t)list;
+    if (!bits) return;
+    if (bits & 1) nr_word_list_retain((struct WordPair *)(bits & ~(uintptr_t)1));
+    else if (is_compact_pair(list)) nr_word_list_retain(compact_cell(list));
+    else if (is_source_node(list)) retain_source_node(source_node(list));
+    else if (list->references) {
+        if (list->references == SIZE_MAX) fail("list reference count overflow");
+        ++list->references;
+    }
+}
+
+void nr_mixed_list_release(struct Pair *list) {
+    const uintptr_t bits = (uintptr_t)list;
+    if (!bits) return;
+    if (bits & 1) nr_word_list_release((struct WordPair *)(bits & ~(uintptr_t)1));
+    else if (is_compact_pair(list)) nr_word_list_release(compact_cell(list));
+    else if (is_source_node(list)) {
+        queue_source_node(source_node(list));
+        if (pending_sources) drain_reference_queue();
+    } else if (list->references && --list->references == 0) {
+        list->next = pending_pairs;
+        pending_pairs = list;
+        drain_reference_queue();
+    }
+}
 struct Pair *nr_unbox_list(Value *value) {
     Value decoded = sexp_value(value);
     struct Pair *list = list_view(decoded);
@@ -847,14 +871,12 @@ Value *nr_check_sexp_list(Value *value) {
 int nr_is_end(Value *value) { return sexp_value(value).tag == END; }
 struct Pair *nr_take_list(Value *value) { return list_view(sexp_value(value)); }
 Value *nr_box_list(struct Pair *list) {
-    Value value = list_as_sexp(list);
-    if (value.tag == PAIR) {
-        if (is_source_node(value.as.pair)) return &source_node(value.as.pair)->view;
-        if (is_compact_pair(value.as.pair)) return typed_list_word(compact_cell(value.as.pair));
-        return &value.as.pair->as_sexp;
-    }
-    if (value.tag == TYPED_LIST) return typed_list_word(value.as.typed_list);
-    return &static_nil;
+    const uintptr_t bits = (uintptr_t)list;
+    if (!bits) return &static_nil;
+    if (bits & 1) return typed_list_word((struct WordPair *)(bits & ~(uintptr_t)1));
+    if (is_compact_pair(list)) return typed_list_word(compact_cell(list));
+    if (is_source_node(list)) return &source_node(list)->view;
+    return &list->as_sexp;
 }
 int nr_is_integer(Value *value) { return sexp_value(value).tag == INT; }
 int nr_is_string(Value *value) { return sexp_value(value).tag == STR; }
@@ -868,6 +890,11 @@ int nr_equal_sexp(Value *left, Value *right) {
 Value *nr_list_car(struct Pair *list) {
     static Value empty = {.tag = NIL};
     if (!list) return &empty;
+    if (is_compact_pair(list) && !((uintptr_t)list & 1)) {
+        Value *head = (Value *)(uintptr_t)compact_cell(list)->head;
+        nr_sexp_retain(head);
+        return head;
+    }
     if (!((uintptr_t)list & 1)) return box(first(list_as_sexp(list)));
     Value value = list_as_sexp(list);
     return box(prim_car(&value));
@@ -937,7 +964,7 @@ static void queue_dead_list(struct WordPair **pending, struct WordPair *list) {
 }
 void nr_word_list_release(struct WordPair *list) {
     queue_dead_list(&pending_lists, list);
-    drain_reference_queue();
+    if (pending_lists) drain_reference_queue();
 }
 static void recycle_word_cell(struct WordPair *dead) {
 #ifndef NORN_RC_DEBUG
@@ -984,10 +1011,9 @@ struct WordPair *nr_take_word_cdr(struct WordPair *list) {
 }
 struct Pair *nr_take_mixed_cdr(struct Pair *list) {
     if (!list) return NULL;
-    Value value = list_as_sexp(list);
-    if (value.tag == TYPED_LIST) {
-        struct WordPair *tail = nr_take_word_cdr(value.as.typed_list);
-        return tail ? list_view(typed_list(tail, word_pair_type(tail))) : NULL;
+    if ((uintptr_t)list & 1) {
+        struct WordPair *tail = nr_take_word_cdr((struct WordPair *)((uintptr_t)list & ~(uintptr_t)1));
+        return tail ? (struct Pair *)((uintptr_t)tail | 1) : NULL;
     }
     if (is_source_node(list)) {
         SourceNode *node = source_node(list);
@@ -1006,6 +1032,7 @@ struct Pair *nr_take_mixed_cdr(struct Pair *list) {
         nr_word_list_release(cell);
         return tail;
     }
+    Value value = list_as_sexp(list);
     Value tail = rest(value);
     if (list->references == 1 && pair_identity(list) == list) list->rest = nil();
     else retain_value(tail);

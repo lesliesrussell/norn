@@ -60,3 +60,12 @@ Direct retain and release now check the immediate tag and dispatch
 counted words without reading or reconstructing a `Value`. Integer
 boxing and boolean constants also bypass generic boxing. The same
 comparison input produced byte-identical IR.
+
+| Change | Rebuilt front end and IR | Arena on the same run | Ratio |
+| --- | ---: | ---: | ---: |
+| Keep mixed-list views and compact heads as words | 0.399 s | 0.167 s | 2.39× |
+
+Mixed-list count operations dispatch on the view pointer. Compact
+`car` returns the existing head word, and `cdr` passes the
+existing spine pointer. Releasing a shared word cell skips queue
+drain when there is no work. The comparison emitted byte-identical IR.
