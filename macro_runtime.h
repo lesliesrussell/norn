@@ -116,6 +116,7 @@ static inline Value concatenate(Value prefix, Value tail) {
     return result;
 }
 static inline Value prim_append(const Value *a) { return concatenate(a[0], a[1]); }
+static inline Value prim_syntax_append(const Value *a) { return concatenate(a[0], a[1]); }
 
 static inline Value quotation(Value value) { return list2(symbol("quote"), value); }
 static Value quasiquote(Value value, unsigned depth);
@@ -530,6 +531,32 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
     Value op = first(form), args = rest(form);
     size_t line = form_line(form);
     if (word(op, "quote") || word(op, "declaim") || word(op, "declare")) return form;
+    if (word(op, "%union-dispatch") && args.tag == PAIR) {
+        /* An arm begins with a case name, not a function or macro call. */
+        Value subject = expand_form(first(args), context, depth + 1);
+        Value arms = nil();
+        Value *tail = &arms;
+        for (Value cursor = rest(args); cursor.tag == PAIR; cursor = rest(cursor)) {
+            Value arm = first(cursor);
+            if (arm.tag == PAIR && rest(arm).tag == PAIR) {
+                arm = cons(first(arm), cons(first(rest(arm)),
+                           expand_sequence(rest(rest(arm)), context, depth + 1)));
+            }
+            *tail = cons(arm, nil());
+            tail = &tail->as.pair->rest;
+        }
+        return at_line(cons(op, cons(subject, arms)), line);
+    }
+    if (word(op, "append") && !find_definition(context->functions, "append")) {
+        Value boxed = nil();
+        Value *tail = &boxed;
+        for (; args.tag == PAIR; args = rest(args)) {
+            Value item = expand_form(first(args), context, depth + 1);
+            *tail = cons(list2(symbol("to-sexp"), item), nil());
+            tail = &tail->as.pair->rest;
+        }
+        return at_line(cons(op, boxed), line);
+    }
     if (word(op, "quasiquote"))
         return expand_form(at_line(quasiquote(only_operand(form), 1), line), context, depth + 1);
     if (word(op, "unquote") || word(op, "unquote-splicing"))
@@ -613,7 +640,8 @@ static void request_library_functions(Value form, Value library, Value *requeste
         starts(form, "declare")) return;
     Value op = first(form);
     Value args = rest(form);
-    Value name = word(op, "function") ? first(args) : op;
+    Value name = word(op, "function") || word(op, "specialize") ? first(args) : op;
+    if (word(op, "length")) name = symbol("%list-length");
     if (name.tag == SYM && !find_definition(context->functions, name.as.symbol)) {
         for (Value cursor = library; cursor.tag == PAIR; cursor = rest(cursor)) {
             Value entry = first(cursor);

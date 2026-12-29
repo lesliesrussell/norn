@@ -70,6 +70,30 @@ done
 cat tests/everyday-basics.expected > "$tmp/expected"
 check_program tests/everyday-basics.norn
 
+for expression in '(1+ 41)' '(+ 41 1)'; do
+    printf '%s\n' "$expression" | ./nornc > "$tmp/inline-$expression.ll"
+done
+cmp "$tmp/inline-(1+ 41).ll" "$tmp/inline-(+ 41 1).ll"
+for expression in '(not (read))' '(null (read))'; do
+    printf '%s\n' "$expression" | ./nornc > "$tmp/inline-$expression.ll"
+done
+cmp "$tmp/inline-(not (read)).ll" "$tmp/inline-(null (read)).ll"
+if grep -E '^define internal tailcc .*@norn_function_' "$tmp/inline-(1+ 41).ll" >/dev/null; then
+    echo 'unexpected library function in an inline-only program' >&2
+    exit 1
+fi
+printf '%s\n' '(abs -9223372036854775808)' | ./nornc -o "$tmp/abs-overflow"
+if "$tmp/abs-overflow" > "$tmp/actual" 2> "$tmp/error"; then
+    echo 'expected abs to overflow' >&2
+    exit 1
+fi
+grep -F 'integer overflow' "$tmp/error" >/dev/null
+
+./nornc tests/everyday-lists.norn -o "$tmp/everyday-lists.o"
+link_program "$tmp/everyday-lists.o" "$tmp/everyday-lists"
+(ulimit -s 256; python3 tests/everyday-lists.py "$tmp/everyday-lists")
+(ulimit -s 256; python3 tests/everyday-lists.py "$tmp/everyday-lists" --large)
+
 ./nornc bootstrap.norn -o "$tmp/stage3.o"
 file "$tmp/stage3.o" | grep -F "Mach-O 64-bit object $NORN_ARCH" >/dev/null
 cmp build/norn-stage2.o "$tmp/stage3.o"

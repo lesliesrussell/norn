@@ -853,7 +853,7 @@ static inline Value lookup_builtin(const char *name);
  X("abi-audit-finish", abi_audit_finish, 0, ANY, ANY, NIL) \
  X("syntax-origin", syntax_origin, 2, ANY, ANY, ANY) \
  X("sexp-list-view", sexp_list_view, 1, ANY, ANY, LIST) X("to-sexp", to_sexp, 1, ANY, ANY, ANY) \
- X("append", append, 2, LIST, LIST, LIST) X("gensym", gensym, 0, ANY, ANY, SYM) \
+ X("append", append, 2, LIST, LIST, LIST) X("%syntax-append", syntax_append, 2, LIST, LIST, LIST) X("gensym", gensym, 0, ANY, ANY, SYM) \
  X("macroexpand", macroexpand, 1, ANY, ANY, ANY) \
  X("macro-error", macro_error, 2, ANY, SYM, ANY) \
  X("expand-program", expand_program, 1, LIST, ANY, LIST) \

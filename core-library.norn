@@ -53,3 +53,216 @@
 
 (declaim (ftype (function (fixnum) boolean) oddp))
 (defun oddp (value) (/= (rem value 2) 0))
+; Mixed spines store every shareable element type. Traversals use tail calls
+; and preserve the identity of elements and borrowed suffixes.
+(declaim (ftype (function (sexp) sexp) first))
+(defun first (items) (car (sexp-list-view items)))
+
+(declaim (ftype (function (sexp) sexp) second))
+(defun second (items) (car (cdr (sexp-list-view items))))
+
+(declaim (ftype (function (sexp) sexp) third))
+(defun third (items) (car (cdr (cdr (sexp-list-view items)))))
+
+(declaim (ftype (function (sexp) list) rest))
+(defun rest (items) (cdr (sexp-list-view items)))
+
+(declaim (ftype (function (list fixnum) fixnum) %list-length-from))
+(defun %list-length-from (items count)
+  (if (null items) count (%list-length-from (cdr items) (+ count 1))))
+
+(declaim (ftype (function (sexp) fixnum) %list-length))
+(defun %list-length (items) (%list-length-from (sexp-list-view items) 0))
+
+(declaim (ftype (function (fixnum list) list) %drop-list))
+(defun %drop-list (n items)
+  (if (or (= n 0) (null items)) items
+      (%drop-list (- n 1) (cdr items))))
+
+(declaim (ftype (function (fixnum sexp) list) nthcdr))
+(defun nthcdr (n items)
+  (if (< n 0) (error 'negative-list-index)
+      (%drop-list n (sexp-list-view items))))
+
+(declaim (ftype (function (fixnum sexp) sexp) nth))
+(defun nth (n items) (car (nthcdr n items)))
+
+(declaim (ftype (function (sexp &rest fixnum) list) last))
+(defun last (items &rest count)
+  (let* ((spine (sexp-list-view items))
+         (n (if (null count) 1 (car count)))
+         (size (%list-length-from spine 0)))
+    (if (or (consp (cdr count)) (< n 0)) (error 'invalid-last-count)
+        (%drop-list (if (< size n) 0 (- size n)) spine))))
+
+(declaim (ftype (function (list list) list) %reverse-onto))
+(defun %reverse-onto (items tail)
+  (if (null items) tail
+      (%reverse-onto (cdr items) (cons (car items) tail))))
+
+(declaim (ftype (function (sexp) list) reverse))
+(defun reverse (items) (%reverse-onto (sexp-list-view items) (sexp-list-view (to-sexp nil))))
+
+(declaim (ftype (function (list list) list) %append-lists))
+(defun %append-lists (remaining reversed)
+  (if (null remaining)
+      (%reverse-onto reversed (sexp-list-view (to-sexp nil)))
+      (let* ((prefix (sexp-list-view (car remaining))) (tail (cdr remaining)))
+        (if (null tail) (%reverse-onto reversed prefix)
+            (%append-lists tail (%reverse-onto prefix reversed))))))
+
+(declaim (ftype (function (&rest sexp) list) append))
+(defun append (&rest lists) (%append-lists lists (sexp-list-view (to-sexp nil))))
+
+(declaim (ftype (function ((function (sexp) sexp) list list) list) %mapcar-onto))
+(defun %mapcar-onto (callback items reversed)
+  (if (null items) (%reverse-onto reversed (sexp-list-view (to-sexp nil)))
+      (%mapcar-onto callback (cdr items)
+                    (cons (funcall callback (car items)) reversed))))
+
+(declaim (ftype (function ((function (sexp) sexp) sexp) list) mapcar))
+(defun mapcar (callback items)
+  (%mapcar-onto callback (sexp-list-view items) (sexp-list-view (to-sexp nil))))
+
+(declaim (ftype (function ((function (sexp) sexp) list) boolean) %mapc-visit))
+(defun %mapc-visit (callback items)
+  (if (null items) t
+      (progn (funcall callback (car items)) (%mapc-visit callback (cdr items)))))
+
+(declaim (ftype (function ((function (sexp) sexp) sexp) list) mapc))
+(defun mapc (callback items)
+  (let* ((original (sexp-list-view items)))
+    (%mapc-visit callback original)
+    original))
+
+(declaim (ftype (function ((function (sexp sexp) sexp) list sexp) sexp) %reduce-list))
+(defun %reduce-list (callback items value)
+  (if (null items) value
+      (let* ((next (funcall callback value (car items))))
+        (%reduce-list callback (cdr items) next))))
+
+(declaim (ftype (function ((function (sexp sexp) sexp) sexp &rest sexp) sexp) %reduce))
+(defun %reduce (callback items &rest initial)
+  (let* ((spine (sexp-list-view items)))
+    (cond ((and initial (null (cdr initial))) (%reduce-list callback spine (car initial)))
+          (initial (error 'invalid-reduce-initial-value))
+          ((null spine) (error 'empty-reduce-needs-initial-value))
+          (t (%reduce-list callback (cdr spine) (car spine))))))
+
+(declaim (ftype (function (sexp sexp) list) member))
+(defun member (item items)
+  (let* ((tail (sexp-list-view items)))
+    (if (or (null tail) (eql item (car tail))) tail
+        (member item (to-sexp (cdr tail))))))
+
+(declaim (ftype (function (sexp sexp) sexp) find))
+(defun find (item items) (car (member item items)))
+
+(declaim (ftype (function (sexp list fixnum) sexp) %position-from))
+(defun %position-from (item items index)
+  (cond ((null items) (to-sexp nil))
+        ((eql item (car items)) (to-sexp index))
+        (t (%position-from item (cdr items) (+ index 1)))))
+
+(declaim (ftype (function (sexp sexp) sexp) position))
+(defun position (item items) (%position-from item (sexp-list-view items) 0))
+
+(declaim (ftype (function (sexp sexp) sexp) assoc))
+(defun assoc (item entries)
+  (let* ((tail (sexp-list-view entries)))
+    (if (null tail) (to-sexp nil)
+        (let* ((entry (car tail)))
+          (if (and entry (eql item (car (sexp-list-view entry)))) entry
+              (assoc item (to-sexp (cdr tail))))))))
+
+(declaim (ftype (function (sexp list list) list) %remove-item))
+(defun %remove-item (item items reversed)
+  (if (null items) (%reverse-onto reversed (sexp-list-view (to-sexp nil)))
+      (let* ((head (car items)))
+        (%remove-item item (cdr items) (if (eql item head) reversed (cons head reversed))))))
+
+(declaim (ftype (function (sexp sexp) list) remove))
+(defun remove (item items)
+  (%remove-item item (sexp-list-view items) (sexp-list-view (to-sexp nil))))
+
+(declaim (ftype (function ((function (sexp) sexp) list list boolean) list) %filter-list))
+(defun %filter-list (predicate items reversed keep-matches)
+  (if (null items) (%reverse-onto reversed (sexp-list-view (to-sexp nil)))
+      (let* ((head (car items))
+             (matched (if (funcall predicate head) t nil))
+             (keep (if keep-matches matched (null matched))))
+        (%filter-list predicate (cdr items) (if keep (cons head reversed) reversed) keep-matches))))
+
+(declaim (ftype (function ((function (sexp) sexp) sexp) list) remove-if))
+(defun remove-if (predicate items)
+  (%filter-list predicate (sexp-list-view items) (sexp-list-view (to-sexp nil)) nil))
+
+(declaim (ftype (function ((function (sexp) sexp) sexp) list) remove-if-not))
+(defun remove-if-not (predicate items)
+  (%filter-list predicate (sexp-list-view items) (sexp-list-view (to-sexp nil)) t))
+
+(declaim (ftype (function (list list) list) %unique-list))
+(defun %unique-list (items reversed)
+  (if (null items) (%reverse-onto reversed (sexp-list-view (to-sexp nil)))
+      (let* ((head (car items)) (tail (cdr items)))
+        (%unique-list tail (if (member head (to-sexp tail)) reversed (cons head reversed))))))
+
+(declaim (ftype (function (sexp) list) remove-duplicates))
+(defun remove-duplicates (items)
+  (%unique-list (sexp-list-view items) (sexp-list-view (to-sexp nil))))
+
+(declaim (ftype (function ((function (sexp) sexp) sexp) boolean) every))
+(defun every (predicate items)
+  (let* ((tail (sexp-list-view items)))
+    (if (null tail) t
+        (if (funcall predicate (car tail)) (every predicate (to-sexp (cdr tail))) nil))))
+
+(declaim (ftype (function ((function (sexp) sexp) sexp) sexp) some))
+(defun some (predicate items)
+  (let* ((tail (sexp-list-view items)))
+    (if (null tail) (to-sexp nil)
+        (let* ((result (funcall predicate (car tail))))
+          (if result result (some predicate (to-sexp (cdr tail))))))))
+
+(declaim (ftype (function ((function (sexp) sexp) list fixnum) fixnum) %count-if-from))
+(defun %count-if-from (predicate items count)
+  (if (null items) count
+      (let* ((next (if (funcall predicate (car items)) (+ count 1) count)))
+        (%count-if-from predicate (cdr items) next))))
+
+(declaim (ftype (function ((function (sexp) sexp) sexp) fixnum) count-if))
+(defun count-if (predicate items)
+  (%count-if-from predicate (sexp-list-view items) 0))
+
+; Merge adjacent runs, always taking the left element on ties.
+(declaim (ftype (function ((function (sexp sexp) sexp) list list list) list) %stable-merge))
+(defun %stable-merge (predicate left right reversed)
+  (cond ((null left) (%reverse-onto reversed right))
+        ((null right) (%reverse-onto reversed left))
+        (t (let* ((a (car left)) (b (car right)))
+             (if (funcall predicate b a)
+                 (%stable-merge predicate left (cdr right) (cons b reversed))
+                 (%stable-merge predicate (cdr left) right (cons a reversed)))))))
+
+(declaim (ftype (function (list list) list) %singleton-runs))
+(defun %singleton-runs (items reversed)
+  (if (null items) (%reverse-onto reversed (sexp-list-view (to-sexp nil)))
+      (%singleton-runs (cdr items) (cons (to-sexp (list (car items))) reversed))))
+
+(declaim (ftype (function ((function (sexp sexp) sexp) list list) list) %merge-runs))
+(defun %merge-runs (predicate runs reversed)
+  (cond ((null runs) (%reverse-onto reversed (sexp-list-view (to-sexp nil))))
+        ((null (cdr runs)) (%reverse-onto reversed runs))
+        (t (let* ((left (sexp-list-view (car runs)))
+                  (right (sexp-list-view (car (cdr runs))))
+                  (merged (%stable-merge predicate left right (sexp-list-view (to-sexp nil)))))
+             (%merge-runs predicate (cdr (cdr runs)) (cons (to-sexp merged) reversed))))))
+
+(declaim (ftype (function ((function (sexp sexp) sexp) list) list) %sort-runs))
+(defun %sort-runs (predicate runs)
+  (if (null (cdr runs)) (sexp-list-view (car runs))
+      (%sort-runs predicate (%merge-runs predicate runs (sexp-list-view (to-sexp nil))))))
+
+(declaim (ftype (function (sexp (function (sexp sexp) sexp)) list) sort))
+(defun sort (items predicate)
+  (%sort-runs predicate (%singleton-runs (sexp-list-view items) (sexp-list-view (to-sexp nil)))))

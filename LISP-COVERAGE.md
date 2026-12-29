@@ -102,7 +102,30 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `car` | `(car '(1 2))` | Present for proper lists and `nil`. No dotted-cell input. Typed lists may return an unboxed element. |
 | `cdr` | `(cdr '(1 2))` | Present for proper lists and `nil`. The result can share the original tail. No arbitrary dotted result. |
 | `list` | `(list 1 'two "three")` | Present for zero or more values in Norn's storable domain. Native calls may specialize homogeneous lists. Uniquely owned resources cannot be elements. |
-| `append` | `(append '(1) '(2 3))` | Partly working. Two proper-list arguments through the mixed/syntax-list helper. Copies the prefix and shares the second list. No variadic call or arbitrary last object. |
+| `append` | `(append '(1) '(2 3))` | Partly working. Zero or more proper lists. Copies all prefixes and shares the final list. A dotted final object is intentionally unsupported. |
+| `first` | `(first '(1 2))` | Present for proper lists or `nil`. |
+| `second` | `(second '(1 2))` | Present for proper lists or `nil`. |
+| `third` | `(third '(1 2 3))` | Present for proper lists or `nil`. |
+| `rest` | `(rest '(1 2))` | Present for proper lists or `nil`. Shares the tail. |
+| `nth` | `(nth 1 '(a b))` | Present for nonnegative fixnum indices. Out-of-range access returns `nil`. |
+| `nthcdr` | `(nthcdr 1 '(a b))` | Present for nonnegative fixnum indices. Shares the suffix. |
+| `last` | `(last '(a b c) 2)` | Present for proper lists and an optional nonnegative fixnum count, default one. |
+| `reverse` | `(reverse '(a b c))` | Partly working. Returns a fresh reversed list. Arrays and strings are outside its domain. |
+| `mapcar` | `(mapcar #'1+ '(1 2 3))` | Present on proper lists, including several lists and short-input termination. See callback signatures below. |
+| `mapc` | `(mapc #'1+ '(1 2 3))` | Present on proper lists, including several lists. Returns the original first list. |
+| `reduce` | `(reduce #'+ '(1 2 3) :initial-value 10)` | Partly working. Left fold on a list, optional `:initial-value`, and empty `#'+` and `#'*` identities. Exposed as a direct-call macro. An arbitrary binary callback on an empty list requires an initial value. No `:from-end`, `:key`, or range keywords. |
+| `find` | `(find 'b '(a b c))` | Partly working. The default forward list search uses `eql`, with absent items yielding `nil`. CL sequence and keyword options are absent. |
+| `position` | `(position 'b '(a b c))` | Partly working. Returns the zero-based fixnum index of the first `eql` match or `nil`. List only, with no keyword options. |
+| `member` | `(member 'b '(a b c))` | Partly working. Returns the original suffix at the first `eql` match. No test or key keywords. |
+| `assoc` | `(assoc 'b '((a 1) (b 2)))` | Partly working. Returns the matching entry itself. Entries are proper lists. Dotted pairs and keyword options are absent. |
+| `remove` | `(remove 'a '(a b a))` | Partly working. Removes all default `eql` matches from a list and preserves order. No keyword options. |
+| `remove-if` | `(remove-if #'oddp '(1 2 3 4))` | Partly working. Removes all predicate matches from a list. No keyword options. |
+| `remove-if-not` | `(remove-if-not #'oddp '(1 2 3 4))` | Partly working. Keeps all predicate matches in order. No keyword options. |
+| `remove-duplicates` | `(remove-duplicates '(a b a))` | Partly working. Keeps the last `eql` occurrence, as Common Lisp does by default. Quadratic worst case. No keyword options. |
+| `every` | `(every #'oddp '(1 3))` | Present for one or several proper lists and stops at the shortest. Empty input returns `t`. |
+| `some` | `(some #'oddp '(2 3))` | Present for one or several proper lists. Returns the first non-`nil` predicate result, or `nil`. |
+| `count-if` | `(count-if #'evenp '(1 2 4))` | Partly working. Counts matches in a proper list. No keyword options. |
+| `sort` | `(sort '(3 1 2) #'<)` | Partly working, with a deliberate difference. Stable merge sort returns a new list and leaves the original spine intact. Common Lisp `sort` can mutate and is not required to be stable. No sequence or `:key` options. |
 | `null` | `(null nil)` | Present. Tests `nil`. |
 | `consp` | `(consp '(1))` | Present for nonempty lists, including typed lists. Norn has no independently constructible dotted cons. |
 | `symbolp` | `(symbolp nil)` | Present within Norn's symbol domain, including `nil`. |
@@ -120,7 +143,7 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `macroexpand` | `(macroexpand '(when t 1))` | Partly working. Repeated outer expansion in the active or installed macro context. No environment argument or secondary changed-p result. |
 | `make-array` | `(make-array 3 :element-type 'fixnum :initial-element 4)` | Partly working. One-dimensional fixed-size owned array with required literal element type. Only fixnums default to zero. No multidimensional, displaced, adjustable or fill-pointer options, or `:initial-contents`. |
 | `aref` | `(aref a 0)` | Partly working. One bounds-checked index into an owned/borrowed Norn array. No rank-polymorphic indexing or string access. |
-| `length` | `(length a)` | Partly working. Array length only. No Common Lisp generic sequence operation on lists and strings. |
+| `length` | `(length a)` | Partly working. Counts elements in proper lists or returns array length. Strings are outside its domain. |
 | `open` | `(try (open "out.txt" :write))` | Partly working. String path, default read or literal `:write`/`:append`, unique file owner, typed `io-error`. No Common Lisp pathname/stream designators, keyword option list or binary modes. |
 | `read`, file mode | `(try (read (mut stream)))` | Partly working. Reads remaining text, not one Lisp object. EOF yields empty string. Embedded NUL is an error. |
 | `write` | `(try (write (mut (standard-output)) "hello"))` | Partly working. File first, string second, writes text and returns bytes written. Common Lisp writes an object and accepts printer keywords. |
@@ -147,9 +170,11 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `specialize` | `(specialize map-words (fixnum fixnum))` | Present, Norn form. Instantiates a `forall` declaration with concrete types at compile time. |
 | `clone` | `(clone '(a (b)))` | Present, Norn primitive. Copies mixed pair trees. Other values can be returned unchanged. No universal deep-copy contract. |
 
+List operations accept any shareable element type, including heterogeneous mixed lists and views of typed lists. Results use the mixed representation where needed. Use `checked-list` to recover a specific typed representation. List callbacks normally take mixed `sexp` arguments, one per list, and may return any shareable value. Direct references to the supported integer operators and predicates get checked adapters. First-class calls use the declared signatures; macro conveniences such as extra lists and keyword parsing apply to direct calls.
+
 Direct arithmetic and comparison calls evaluate every operand once, left to right, before combining values. Two-operand calls use the original binary lowering.
 
-Evidence: [operator tests](tests/operators.norn), [native signatures](bootstrap.norn), [primitive definitions](norn_runtime.h), [ownership and arrays](tests/owned-arrays.norn), [rest calls](tests/rest-parameters.norn), [shared tails](tests/shared-list-random.norn), [typed-reader tests](tests/typed-reader.py), [specialization](tests/specialization.norn).
+Evidence: [randomized and million-element list fixtures](tests/everyday-lists.py), [list algorithms](core-library.norn), [operator tests](tests/operators.norn), [native signatures](bootstrap.norn), [primitive definitions](norn_runtime.h), [ownership and arrays](tests/owned-arrays.norn), [rest calls](tests/rest-parameters.norn), [shared tails](tests/shared-list-random.norn), [typed-reader tests](tests/typed-reader.py), [specialization](tests/specialization.norn).
 
 ## Types and generated operations
 
@@ -201,6 +226,8 @@ These names are present for the roles shown. They have no ANSI Common Lisp count
 | `emit-llvm-string` | `(emit-llvm-string "a")` | Write the LLVM byte-array literal with its terminator. |
 | `emit-ir-fragments` | `(emit-ir-fragments '(word 7))` | Write IR fragments consisting of symbols and integers. |
 | `join-names` | `(join-names 'hello 'world)` | Intern concatenated symbol spellings. No general string concatenation. |
+| `%syntax-append` | `(%syntax-append '(a) '(b))` | Binary proper-list primitive retained for compiler syntax manipulation. |
+| `%list-length` | `(%list-length (to-sexp '(a b)))` | On-demand list branch of the public `length` operation. |
 | `source-path` | `(source-path)` | Return the current source filename string. |
 | `source-form-line` | `(source-form-line form)` | Return a syntax object's source line or compiler fallback. |
 | `source-context` | `(source-context form)` | Set the compiler's diagnostic location and definition name from a form. |
@@ -266,12 +293,12 @@ The comparison below groups common operations by implementation dependency. **No
 | Everyday Common Lisp item | Status and reason | Can be written in Norn today? |
 |---|---|---|
 | `identity`, `constantly`, `complement`, `atom`, `listp`, `endp` | Missing as bundled names. Existing booleans, predicates and closures cover their common cases. | Norn library, with checked concrete function signatures where needed. |
-| `first` through `tenth`, `rest`, `caar` through the composite `c[ad]+r` family, `nth`, `nthcdr`, `last`, `butlast` | Missing as public operators. Some composite selectors are private compiler functions. | Norn library for proper lists. |
-| List `length`, `list-length`, `reverse`, `copy-list`, `copy-tree`, `make-list`, `list*` | Missing or partly working through narrower `length`, `append`, `clone`, and `list`. | Norn library for proper lists, including a proper-tail `list*`. General dotted `list*` and circular `list-length` need runtime support. |
-| `mapcar`, `mapc`, `mapcan`, `reduce`, `every`, `some`, `notany`, `notevery` | Missing as bundled functions. The repository shows user-defined typed maps. | Norn library for specific sequence types. Destructive `mapcan`, generic sequence dispatch, and compatible keyword signatures need additional support. |
-| `member`, `assoc`, `rassoc`, `acons`, `pairlis`, `adjoin`, `union`, `intersection`, `set-difference`, `subsetp` | Missing as bundled functions. Norn compiler has private helpers such as `memberp`. | Norn library for proper lists, including two-element entry lists. Arbitrary dotted alist entries and fully compatible keyword interfaces need changes. |
-| `find`, `position`, `count`, `remove`, `remove-if`, `remove-duplicates`, `substitute`, `search`, `mismatch`, `subseq`, `elt`, `concatenate` | Missing as generic sequence APIs. | Norn library for lists and typed arrays with explicitly named or specialized variants. String operations and general CL sequence polymorphism need changes. |
-| `sort`, `stable-sort`, `merge`, `replace`, `fill` | Missing as bundled operations. | Norn library for persistent lists or mutable arrays. CL destructive list behavior requires mutable cells. Array replacement and filling can use current array stores. |
+| `fourth` through `tenth`, composite `c[ad]+r` selectors, `butlast` | Missing as public operators. Some composite selectors are private compiler functions. | Norn library for proper lists. |
+| `list-length`, `copy-list`, `copy-tree`, `make-list`, `list*` | Missing or partly covered by `length`, `append`, `clone`, and `list`. | Norn library for proper lists, including a proper-tail `list*`. General dotted `list*` and circular `list-length` need runtime support. |
+| `mapcan`, `notany`, `notevery` | Missing as bundled functions. The repository shows user-defined typed maps. | Norn library for specific sequence types. Destructive `mapcan`, generic sequence dispatch, and compatible keyword signatures need additional support. |
+| `rassoc`, `acons`, `pairlis`, `adjoin`, `union`, `intersection`, `set-difference`, `subsetp` | Missing as bundled functions. Norn compiler has private helpers such as `memberp`. | Norn library for proper lists, including two-element entry lists. Arbitrary dotted alist entries and fully compatible keyword interfaces need changes. |
+| `count`, `substitute`, `search`, `mismatch`, `subseq`, `elt`, `concatenate` | Missing as generic sequence APIs. | Norn library for lists and typed arrays with explicitly named or specialized variants. String operations and general CL sequence polymorphism need changes. |
+| `stable-sort`, `merge`, `replace`, `fill` | Missing as bundled operations. Norn `sort` is stable and non-destructive. | Norn library for persistent lists or mutable arrays. CL destructive list behavior requires mutable cells. Array replacement and filling can use current array stores. |
 | `rplaca`, `rplacd`, `nconc`, `nreverse`, `delete`, `(setf (car ...))`, `(setf (cdr ...))` | Left out on purpose. Cells are immutable and counted spines may be shared. | Compiler/runtime or a different representation. Persistent equivalents can be written today. |
 | Dotted pairs, improper and cyclic lists, `#n=`/`#n#` | Left out on purpose for improper tails and cycles. The reader only implements its explicit dispatch subset. | Runtime/reader for CL objects and literal syntax. Use proper pairs represented as two-element lists or records today. |
 | `flet`, full `labels` | Missing / partly working. The bundled `labels` is a local jump, not a general function namespace binding. | A lambda binding and `funcall` provide a workaround. A faithful `flet` needs lexical function-name resolution across macro expansion and `function` references, which Norn does not expose to a library macro. |
@@ -314,7 +341,7 @@ The per-item tables above identify the shared names with changed contracts. The 
 
 - **Reader names and tokens.** Norn's ordinary reader folds unescaped names to lowercase, Common Lisp's standard readtable upcases them, and bars preserve spelling in Norn. Colons have no Common Lisp package/keyword semantics, although literal tokens such as `:write`, `:append`, `:when` and `:element-type` are recognized in the corresponding forms. A token like `cl:car` does not designate Common Lisp's `CAR`. Norn recognizes only signed decimal integer tokens as numbers. Bar escaping and string escapes use Norn's byte reader, not a configurable Common Lisp readtable. [Norn reader](norn_runtime.h) · [Common Lisp character syntax](https://www.lispworks.com/documentation/HyperSpec/Body/02_ad.htm)
 - **Truth and single results.** The usual `nil` truth rule remains, including truth for integer zero. Norn's `if`, `progn`, `cond`, `and`, `or`, `let`, `let*`, `when`, `unless`, function calls, and macro expansion carry one result. Common Lisp can propagate multiple values through relevant positions. [Norn core macros](core-macros.norn) · [Common Lisp evaluation](https://www.lispworks.com/documentation/HyperSpec/Body/03_ab.htm)
-- **Object identity and mutation.** `eq`, `eql`, and `equal` use Norn's word/boxed representations as described above. `cons`, `list`, `car`, `cdr`, `append`, `consp`, and `list` never expose the general mutable/dotted CL list model. Norn also rejects shared mutable captures that could form cycles, restrictions that affect `lambda`, `let`, `setq`, and `setf`. [Norn reference counting and typed lists](DESIGN.md)
+- **Object identity and mutation.** `eq`, `eql`, and `equal` use Norn's word/boxed representations as described above. `cons`, `list`, `car`, `cdr`, `append`, `consp`, and the `list` type never expose the general mutable/dotted CL list model. Norn also rejects shared mutable captures that could form cycles, restrictions that affect `lambda`, `let`, `setq`, and `setf`. [Norn reference counting and typed lists](DESIGN.md)
 - **Functions and globals.** A named call uses the separate function namespace, but `function`, `funcall`, `apply`, `lambda`, `defun`, `labels`, and `ftype` operate under Norn's arity, representation and ownership checking. `defvar` and `defparameter` create plain global storage, not dynamic special bindings. Quoted function-name symbols are not general runtime designators. [Norn type and ownership checks](bootstrap.norn)
 - **Typed declarations are part of the ABI.** Norn's `declare`, `declaim`, `type`, `ftype`, and `the` affect static checking and representation, including `:fails` and exclusive/moving borrows. Common Lisp type declaration syntax does not know these extensions or Norn's nominal type identity. [Norn calling convention](DESIGN.md)
 - **Arrays and records.** `make-array`, `aref`, `length`, and array `setf` use lexical resource ownership. `defstruct` produces positional `make-*`, immutable readers, a predicate and named-field `copy-*`. Identical-looking CL generated names can accept different arguments or permit mutation. [Norn array and record design](DESIGN.md)
