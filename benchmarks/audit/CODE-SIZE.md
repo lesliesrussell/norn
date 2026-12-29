@@ -9,8 +9,10 @@ revisions, `(prin1 "Hello, world!")` followed by `(terpri)`.
 | --- | --- | ---: | ---: | ---: |
 | Compiler | `0c09044` | 4,584,039 | 1,181,760 | 744,472 |
 | Compiler | `bf06d28` | 8,077,153 | 2,864,256 | 1,871,976 |
+| Compiler | Final | 5,808,986 | 1,472,696 | 882,696 |
 | Hello world | `0c09044` | 7,984 | 1,040 | 164,888 |
 | Hello world | `bf06d28` | 9,358 | 1,040 | 165,080 |
+| Hello world | Final, dead stripped | 9,612 | 1,040 | 35,704 |
 
 The compiler object grew by 1,682,496 bytes. Changing the two mixed
 retain and release helpers from always-inline to no-inline on identical
@@ -19,13 +21,15 @@ own. Dropping the borrowed definitions and redirecting their calls to
 owned definitions cut 453,552 bytes. That last experiment was for size
 attribution only because it changes argument ownership.
 
-These measurements overlap. In particular, each duplicated body has
-inlined reference changes of its own. Deleting repeated release calls
-on the same SSA operand within each function cut 375,664 bytes after
-the list pass and 22,632 bytes before it. This is an upper estimate
-for repeated cleanup, since the experiment also removes releases that
-can run on the same path and therefore must remain. None of the
-ownership-changing objects were executed.
+These measurements overlap. Each duplicated body has inlined
+reference changes of its own. For a narrower cleanup estimate, a
+separate ablation removed releases of identical SSA roots repeated
+across alternative terminal blocks in the same function. This removed
+2,980 IR calls and 13,616 object bytes at `0c09044`, and 4,729 calls
+and 295,144 object bytes at `bf06d28`. The final compiler's corresponding
+numbers were 3,436 calls and 48,848 bytes. These are estimates based on
+the optimizer's response to deleting the calls. The ownership-changing
+objects were never executed.
 
 ## Changes
 
@@ -62,3 +66,22 @@ ownership-changing objects were executed.
   the compiler itself. It removes duplicated cleanup at eligible exits
   in generated programs. Two broader cleanup outlining attempts
   increased the compiler object and were dropped.
+
+
+## Final verification
+
+The compiler object is 1.246× the baseline, below the 1.3× target.
+In a focused two-arm function, the join reduced two emitted list
+releases to one. Both release arms were ordinary returns.
+
+The final `make bench-arena-rebuild` run measured 0.242 s against
+0.193 s, or 1.26×. The locked input and its 1,707,301-byte output
+were unchanged. An additional interleaved run measured 0.275 s for
+`bf06d28` and 0.239 s for the final version on that same input,
+a 13% improvement.
+
+The borrowing regression exercises both a typed list and a mixed list.
+It passes an existing list while a callback clears and replaces the
+original binding, recurses through read-only borrowers, and covers
+success and early failure during argument evaluation through `try`.
+The test runs with the counted debug runtime and under sanitizers.
