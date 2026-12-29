@@ -68,6 +68,10 @@ check_program tests/shared-lists.norn
 grep -F 'musttail call tailcc i64 @norn_borrowed_0(' "$tmp/borrowed-parameters.ll" >/dev/null
 grep -F 'musttail call tailcc i64 @norn_borrowed_1(' "$tmp/borrowed-parameters.ll" >/dev/null
 grep -F 'ptr @norn_function_2' "$tmp/borrowed-parameters.ll" >/dev/null
+if grep -Eq '^define internal tailcc .* @norn_function_[01]\(' "$tmp/borrowed-parameters.ll"; then
+    echo 'found an unused owned entry for a borrowed-only function' >&2
+    exit 1
+fi
 ./nornc tests/borrowed-parameters.norn -o "$tmp/borrowed-parameters.o"
 link_program "$tmp/borrowed-parameters.o" "$tmp/borrowed-parameters"
 (ulimit -s 256; "$tmp/borrowed-parameters") > "$tmp/actual"
@@ -666,6 +670,11 @@ done
 "$NORN_CC" -arch "$NORN_ARCH" "$tmp/integer-program.o" "$tmp/debug-runtime.o" -o "$tmp/integer-program"
 "$tmp/integer-program" > "$tmp/actual"
 cmp "$tmp/expected" "$tmp/actual"
+
+./nornc tests/borrowed-stress.norn -o "$tmp/borrowed-stress.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/borrowed-stress.o" "$tmp/debug-runtime.o" -o "$tmp/borrowed-stress"
+(ulimit -s 256; "$tmp/borrowed-stress") > "$tmp/actual"
+cmp tests/borrowed-stress.expected "$tmp/actual"
 
 ./nornc tests/typed-list-rc.norn -o "$tmp/typed-list-rc.o"
 "$NORN_CC" -arch "$NORN_ARCH" "$tmp/typed-list-rc.o" "$tmp/debug-runtime.o" -o "$tmp/typed-list-rc"
