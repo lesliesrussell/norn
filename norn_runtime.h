@@ -563,6 +563,10 @@ static inline Value prim_div(const Value *a) {
     return integer(checked_divide(number(a[0]), number(a[1])));
 }
 static inline Value prim_lt(const Value *a) { return boolean(number(a[0]) < number(a[1])); }
+static inline Value prim_gt(const Value *a) { return boolean(number(a[0]) > number(a[1])); }
+static inline Value prim_le(const Value *a) { return boolean(number(a[0]) <= number(a[1])); }
+static inline Value prim_ge(const Value *a) { return boolean(number(a[0]) >= number(a[1])); }
+static inline Value prim_num_ne(const Value *a) { return boolean(number(a[0]) != number(a[1])); }
 static inline Value prim_num_eq(const Value *a) { return boolean(number(a[0]) == number(a[1])); }
 static inline Value prim_eql(const Value *a) {
     Value x = a[0], y = a[1];
@@ -823,6 +827,8 @@ static inline Value lookup_builtin(const char *name);
  X("+", add, 2, INT, INT, INT) X("-", sub, 2, INT, INT, INT) \
  X("*", mul, 2, INT, INT, INT) X("/", div, 2, INT, INT, INT) \
  X("<", lt, 2, INT, INT, BOOL) X("=", num_eq, 2, INT, INT, BOOL) \
+ X(">", gt, 2, INT, INT, BOOL) X("<=", le, 2, INT, INT, BOOL) \
+ X(">=", ge, 2, INT, INT, BOOL) X("/=", num_ne, 2, INT, INT, BOOL) \
  X("eql", eql, 2, ANY, ANY, BOOL) X("equal", equal, 2, ANY, ANY, BOOL) \
  X("cons", cons, 2, ANY, LIST, PAIR) X("car", car, 1, LIST, ANY, ANY) \
  X("cdr", cdr, 1, LIST, ANY, LIST) X("null", null, 1, ANY, ANY, BOOL) \

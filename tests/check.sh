@@ -48,6 +48,25 @@ grep -E 'env = bind\(env, [0-9]+, e[0-9]+\(env\)' "$tmp/bootstrap-bindings.c" >/
 printf '%s\n' '(10 11 22 33 12 24 36)' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
+printf '%s\n' '(0 1 7 -7 -7 5 9 24 10)' \
+    '(t t t t t t t t t t t t t t t t nil nil nil nil nil)' \
+    '(nil 321)' '(6 123)' > "$tmp/expected"
+check_program tests/operators.norn
+reject 'numeric operator needs at least one argument' <<'NORN'
+(-)
+NORN
+reject 'numeric operator needs at least one argument' <<'NORN'
+(/=)
+NORN
+for expression in '(- -9223372036854775808)' '(+ 9223372036854775807 1 -1)' '(* 9223372036854775807 2 0)'; do
+    printf '%s\n' "$expression" | ./nornc -o "$tmp/operator-overflow"
+    if "$tmp/operator-overflow" > "$tmp/actual" 2> "$tmp/error"; then
+        echo 'expected integer overflow' >&2
+        exit 1
+    fi
+    grep -F 'integer overflow' "$tmp/error" >/dev/null
+done
+
 ./nornc bootstrap.norn -o "$tmp/stage3.o"
 file "$tmp/stage3.o" | grep -F "Mach-O 64-bit object $NORN_ARCH" >/dev/null
 cmp build/norn-stage2.o "$tmp/stage3.o"

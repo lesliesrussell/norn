@@ -327,11 +327,82 @@ static inline Value eval_args(Value args, EvalBinding *env, MacroContext *contex
     }
     return result;
 }
+static inline Value prim_gensym(const Value *a);
+
+/* Lower only non-binary calls. Bind every argument before any arithmetic or
+   comparison so side effects occur once, in source order. */
+static Value expand_numeric_call(Value form, MacroContext *context) {
+    Value op = first(form), args = rest(form);
+    int arithmetic = word(op, "+") || word(op, "-") || word(op, "*");
+    int distinct = word(op, "/=");
+    if (!arithmetic && !distinct && !word(op, "=") && !word(op, "<") &&
+        !word(op, ">") && !word(op, "<=") && !word(op, ">="))
+        return form;
+    if (args.tag == PAIR && rest(args).tag == PAIR && rest(rest(args)).tag == NIL)
+        return form;
+    if (find_definition(context->functions, op.as.symbol)) return form;
+
+    if (args.tag == NIL) {
+        if (word(op, "+")) return integer(0);
+        if (word(op, "*")) return integer(1);
+        macro_fail(form, "numeric operator needs at least one argument", "supply an operand");
+    }
+
+    Value bindings = nil(), names = nil();
+    Value *binding_tail = &bindings, *name_tail = &names;
+    for (; args.tag == PAIR; args = rest(args)) {
+        Value name = prim_gensym(NULL);
+        *binding_tail = cons(list2(name, first(args)), nil());
+        binding_tail = &binding_tail->as.pair->rest;
+        *name_tail = cons(name, nil());
+        name_tail = &name_tail->as.pair->rest;
+    }
+
+    if (arithmetic) {
+        Value accumulator = first(names);
+        Value remaining = rest(names);
+        if (remaining.tag == NIL) {
+            Value identity = integer(word(op, "*") ? 1 : 0);
+            return list3(symbol("let*"), bindings, list3(op, identity, accumulator));
+        }
+        for (; remaining.tag == PAIR; remaining = rest(remaining)) {
+            Value next = prim_gensym(NULL);
+            *binding_tail = cons(list2(next, list3(op, accumulator, first(remaining))), nil());
+            binding_tail = &binding_tail->as.pair->rest;
+            accumulator = next;
+        }
+        return list3(symbol("let*"), bindings, accumulator);
+    }
+
+    /* Validate all operands even if an earlier comparison is false. */
+    for (Value cursor = names; cursor.tag == PAIR; cursor = rest(cursor)) {
+        Value checked = prim_gensym(NULL);
+        *binding_tail = cons(list2(checked, list3(symbol("+"), integer(0), first(cursor))), nil());
+        binding_tail = &binding_tail->as.pair->rest;
+        cursor.as.pair->first = checked;
+    }
+    Value result = prim_gensym(NULL);
+    *binding_tail = cons(list2(result, symbol("t")), nil());
+    Value body = nil();
+    Value *body_tail = &body;
+    for (; rest(names).tag == PAIR; names = rest(names)) {
+        for (Value right = rest(names); right.tag == PAIR; right = rest(right)) {
+            Value compare = list3(op, first(names), first(right));
+            Value assign = list3(symbol("setq"), result, compare);
+            *body_tail = cons(list3(symbol("if"), result, assign), nil());
+            body_tail = &body_tail->as.pair->rest;
+            if (!distinct) break;
+        }
+    }
+    *body_tail = cons(result, nil());
+    return cons(symbol("let*"), cons(bindings, body));
+}
 static Value eval_step(Value form, EvalBinding *env, MacroContext *context) {
     if (form.tag == SYM)
         return word(form, "t") ? form : *eval_variable(form, env, context, 1, NULL);
     if (form.tag != PAIR) return form;
     Value expanded = macroexpand_in(form, context);
+    if (expanded.tag == PAIR) expanded = expand_numeric_call(expanded, context);
     if (expanded.tag != PAIR) return eval_form(expanded, env, context);
     Value op = first(expanded), args = rest(expanded);
     if (word(op, "quote")) return only_operand(expanded);
@@ -454,6 +525,7 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
         macro_fail(form, "expanded code is too deeply nested", "simplify the form produced by the macro");
     if (form.tag != PAIR) return form;
     form = macroexpand_in(form, context);
+    if (form.tag == PAIR) form = at_line(expand_numeric_call(form, context), form_line(form));
     if (form.tag != PAIR) return form;
     Value op = first(form), args = rest(form);
     size_t line = form_line(form);
