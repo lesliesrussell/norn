@@ -98,3 +98,9 @@ for tagged list words. Other words and last-owner list releases still
 use the runtime path. An independent experiment specializing predicate
 calls in C had a gain under 1%, within run-to-run variation, and was
 dropped.
+
+Widening an immutable, predicate-refined binding now retains its
+existing tagged word in place of extracting and boxing it again.
+This saved 7% (0.307 s to 0.287 s) in an interleaved run. A separate
+experiment bypassing repeated narrowing checks for integers, strings
+and lists measured 0.289 s against its 0.288 s control. It was dropped.

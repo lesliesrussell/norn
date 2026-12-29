@@ -29,8 +29,8 @@ def instrument_ir(ir, source):
                 names.append(symbol)
             site = len(names) - 1
         # An inlined helper keeps its Norn caller's attribution.
-        if re.search(r"\bcall\b.*@(nr_|norn_list_retain|norn_list_release)", line) and not (
-            match or "nr_profile_site" in line or (site and names[site].startswith("norn_list_"))
+        if re.search(r"\bcall\b.*@(nr_|norn_(?:list|sexp)_(?:retain|release))", line) and not (
+            match or "nr_profile_site" in line or (site and names[site].startswith(("norn_list_", "norn_sexp_")))
         ):
             output.append(f"  call void @nr_profile_site(i32 {site})")
         output.append(line)
