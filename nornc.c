@@ -201,9 +201,13 @@ static Expr function_reference(const char *name) {
     Type type = primitive_type(name);
     if (!type.mask) compile_error("undefined function", name);
     Expr e = start(type);
-    fputs("return builtin(", stdout);
+    /* A seed expression always refers to the same primitive. The generated
+       program runs on one thread, so it can resolve each site just once. */
+    fputs("static struct Function *primitive;\n"
+          "if (!primitive) primitive = builtin(", stdout);
     c_string(name);
-    puts(");");
+    puts(").as.function;\n"
+         "return (Value){.tag = FN, .as.function = primitive};");
     return finish(e);
 }
 
