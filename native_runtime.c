@@ -1022,11 +1022,90 @@ struct WordPair *nr_word_cons(uint64_t head, struct WordPair *tail, uint64_t ele
         fail("invalid typed list element type");
     return new_word_cell(head, tail, kind + element_type - 1);
 }
+typedef struct ListPosition ListPosition;
+struct ListPosition { const ListPosition *parent; size_t index; };
+
+static inline void print_list_position(const ListPosition *position) {
+    if (!position) return;
+    print_list_position(position->parent);
+    fprintf(stderr, "[%zu]", position->index);
+}
+static void checked_list_error(const ListPosition *position, const char *expected) {
+    fputs("norn: checked-list: ", stderr);
+    if (position) {
+        fputs("element ", stderr);
+        print_list_position(position);
+        fputs(": ", stderr);
+    }
+    fprintf(stderr, "expected %s\n", expected);
+}
+
+static int copy_checked_list(Value list, uint64_t type, struct WordPair **output,
+                             const ListPosition *position) {
+    struct WordPair *result = NULL;
+    struct WordPair **tail = &result;
+    ListPosition element = {position, 0};
+    while (list.tag != NIL) {
+        if (list.tag != PAIR && list.tag != TYPED_LIST) {
+            checked_list_error(position, "a proper list");
+            goto failed;
+        }
+        Value value = prim_car(&list);
+        ++element.index;
+        uint64_t word;
+        const char *expected;
+        switch (type % WORD_TYPE_BASE) {
+        case WORD_INT:
+            expected = "a fixnum";
+            if (value.tag != INT) goto wrong_element;
+            word = (uint64_t)value.as.integer;
+            break;
+        case WORD_BOOL:
+            expected = "a boolean";
+            if (value.tag != NIL && (value.tag != SYM || strcmp(value.as.symbol, "t") != 0))
+                goto wrong_element;
+            word = value.tag != NIL;
+            break;
+        case WORD_SYMBOL:
+            expected = "a symbol";
+            if (value.tag != SYM && value.tag != NIL) goto wrong_element;
+            word = value.tag == SYM ? (uintptr_t)value.as.symbol : 0;
+            break;
+        case WORD_STRING:
+            expected = "a string";
+            if (value.tag != STR) goto wrong_element;
+            nr_retain_string(value.as.string);
+            word = (uintptr_t)value.as.string;
+            break;
+        case WORD_LIST: {
+            struct WordPair *nested;
+            if (!copy_checked_list(value, type / WORD_TYPE_BASE, &nested, &element)) goto failed;
+            word = (uintptr_t)nested;
+            break;
+        }
+        default: fail("invalid checked-list element type");
+        }
+        *tail = nr_word_cons(word, NULL, type);
+        tail = &(*tail)->tail;
+        list = prim_cdr(&list);
+        continue;
+
+    wrong_element:
+        checked_list_error(&element, expected);
+        goto failed;
+    }
+    *output = result;
+    return 1;
+
+failed:
+    nr_word_list_release(result);
+    return 0;
+}
+
 struct WordPair *nr_checked_list(Value *value, uint64_t element_type) {
-    Value list = sexp_value(value);
-    /* Validation may report an error and exit. Complete it before creating nodes. */
-    (void)copy_checked_list(list, element_type, NULL, NULL, NULL);
-    return copy_checked_list(list, element_type, nr_word_cons, nr_retain_string, NULL);
+    struct WordPair *result;
+    if (!copy_checked_list(sexp_value(value), element_type, &result, NULL)) NORN_EXIT(1);
+    return result;
 }
 void nr_word_list_retain(struct WordPair *list) {
     if (!list) return;
