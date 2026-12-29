@@ -64,7 +64,7 @@ bench-arena-rebuild: all
 	CC="$(CC)" NORN_CC="$(CC)" NORN_ARCH="$(NORN_ARCH)" python3 benchmarks/audit/arena_rebuild.py
 
 profile-arena-rebuild: all
-	CC="$(CC)" NORN_CC="$(CC)" NORN_ARCH="$(NORN_ARCH)" python3 benchmarks/audit/profile_arena.py
+	CC="$(CC)" NORN_CC="$(CC)" NORN_ARCH="$(NORN_ARCH)" python3 -B benchmarks/audit/profile_arena.py
 
 clean:
 	rm -f nornc build/norn_core_macros.h build/norn-seed build/norn-seed-emitter build/norn-seed-emitter.c \

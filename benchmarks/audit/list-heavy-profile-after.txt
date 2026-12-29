@@ -1,0 +1,77 @@
+retain: 27,933,760 operations
+    14,168,349  checked-car
+     7,563,362  checked-cdr
+     4,143,190  lookup-id
+       373,664  out
+       239,417  cadr
+       161,895  caddr
+       128,326  compiler-main
+       118,527  memberp
+        71,340  ownership-join
+        64,381  scalar-kind
+        63,180  ownership-result
+        57,176  ownership-call
+        53,407  raw-body-uses-p
+        53,226  cddr
+        44,505  ownership-expression
+        39,880  cadddr
+        37,998  source-list-length
+        37,835  read-program
+        36,102  ownership-arguments
+        28,243  scope-entry
+release: 40,875,270 operations
+    16,593,913  lookup-id
+    16,058,991  scope-entry
+     2,524,929  memberp
+     1,433,635  out
+       598,929  scalar-kind
+       367,672  ownership-form
+       304,199  llvm-expression
+       242,649  raw-body-uses-p
+       178,871  ownership-call
+       126,883  ownership-arguments
+       123,940  llvm-value
+       123,358  cadr
+       121,894  caddr
+       115,724  ownership-join
+       108,105  llvm-mixed-expression
+        98,445  physical-operands
+        86,879  ownership-expression
+        66,681  compiler-main
+        64,801  physical-types
+        63,180  ownership-result
+box: 17,543,550 operations
+     8,020,261  scope-entry
+     4,124,329  lookup-id
+     1,470,846  memberp
+     1,002,871  out
+       578,531  checked-car
+       418,826  scalar-kind
+       268,040  ownership-form
+       191,153  llvm-expression
+       123,940  llvm-value
+        96,016  raw-body-uses-p
+        71,058  physical-operands
+        63,366  ownership-arguments
+        61,904  llvm-mixed-expression
+        58,652  ownership-join
+        49,576  llvm-name
+        48,095  ownership-expression
+        47,265  argument-form
+        42,643  physical-types
+        42,120  ownership-result
+        37,038  declared-ftype
+allocate: 99,002 operations
+free: 98,068 operations
+box nil: 7,385,873; mallocs inside boxing: 0
+box integer: 229,065; mallocs inside boxing: 0
+box symbol: 2,014,160; mallocs inside boxing: 0
+box mixed list: 7,914,451; mallocs inside boxing: 0
+box end: 1; mallocs inside boxing: 0
+Exclusive CPU samples (1,589); no double counting across categories
+  retain      329  20.7%
+  release      71   4.5%
+  box         227  14.3%
+  allocate    113   7.1%
+  free          2   0.1%
+  other       847  53.3%

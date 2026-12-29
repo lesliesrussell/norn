@@ -1,6 +1,6 @@
 # Norn calling convention and source data
 
-Each function has one entry point. Arguments and results are machine words
+Each function value has one entry point. Arguments and results are machine words
 whose representation follows the static signature. A word of type `sexp`
 is tagged. A function stored in a `sexp` retains its signature.
 
@@ -76,6 +76,12 @@ needs an independent reference. Before a tail call the caller releases
 everything it owns except references transferred to the callee. No cleanup
 runs after a tail call. Releasing long or deeply nested data uses constant
 call stack space.
+
+The compiler can generate a private direct-call variant that borrows
+read-only counted parameters. The caller keeps the loan alive throughout
+that call. A direct tail call can use the variant when each loan already
+outlives the current frame. Otherwise it uses the owned entry, which
+allows the caller to finish cleanup before transferring control.
 
 A captured variable that is also assigned cannot hold a function, a
 `sexp`, or a type that can contain either. The diagnostic identifies the

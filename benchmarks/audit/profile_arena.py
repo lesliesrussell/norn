@@ -34,8 +34,11 @@ def instrument_ir(ir, source):
         ):
             output.append(f"  call void @nr_profile_site(i32 {site})")
         output.append(line)
-        if line == "entry:" and site and names[site] in ("norn_list_retain", "norn_list_release"):
-            output.append(f"  call void @nr_profile_inline(i32 {int(names[site].endswith('release'))})")
+        if site and (line, names[site]) in (
+            ("increment:", "norn_list_retain"), ("decrement:", "norn_list_release")
+        ):
+            # Null cells do no work, and slow paths are counted in the runtime.
+            output.append(f"  call void @nr_profile_inline(i32 {int(line == 'decrement:')})")
     return "\n".join(output), names
 
 
