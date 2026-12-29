@@ -983,6 +983,35 @@ static struct Pair *make_mixed_pair(Value *head, struct Pair *tail) {
     return compact_pair(new_word_cell((uintptr_t)head, (struct WordPair *)tail, MIXED_CELL_KIND));
 }
 
+static Value *take_read_value(Value value) {
+    if (value.tag == PAIR && is_compact_pair(value.as.pair))
+        return typed_list_word(compact_cell(value.as.pair));
+    return box(value);
+}
+
+static Value read_compact_list(Reader *r, unsigned depth) {
+    struct Pair *head = NULL;
+    struct WordPair *last = NULL;
+    whitespace(r);
+    while (r->ch != ')') {
+        if (r->ch == EOF) read_error(r, "unterminated list");
+        Value *item = take_read_value(read_form(r, depth + 1));
+        struct Pair *cell = make_mixed_pair(item, NULL);
+        if (last) last->tail = (struct WordPair *)cell;
+        else head = cell;
+        last = compact_cell(cell);
+        whitespace(r);
+    }
+    advance(r);
+    return head ? (Value){.tag = PAIR, .as.pair = head} : nil();
+}
+
+static Value read_compact_quote(const char *operator, Value operand) {
+    struct Pair *tail = make_mixed_pair(take_read_value(operand), NULL);
+    struct Pair *head = make_mixed_pair(interned_symbol(operator), tail);
+    return (Value){.tag = PAIR, .as.pair = head};
+}
+
 struct WordPair *nr_word_cons(uint64_t head, struct WordPair *tail, uint64_t element_type) {
     unsigned kind = 0;
     while (element_type % WORD_TYPE_BASE == WORD_LIST) {
@@ -1548,7 +1577,11 @@ struct Pair *nr_list_cons_integer(int64_t head, struct Pair *tail) {
 Value *nr_read_sexp(void) {
     ValueBuilder builder;
     start_building_values(&builder);
-    Value *result = box(read_input());
+    Reader *reader = input_reader();
+#ifndef NORN_COMPILER_DRIVER
+    reader->data = 1;
+#endif
+    Value *result = take_read_value(read_form(reader, 0));
     finish_building_values(&builder);
     return result;
 }

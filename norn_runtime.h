@@ -203,6 +203,7 @@ typedef struct {
     size_t offset;
     size_t size;
     int interactive;
+    int data;
     int ch;
     size_t line;
 } Reader;
@@ -350,6 +351,8 @@ static inline Value read_atom(Reader *r) {
     return *interned_symbol_span(text, length, !escaped);
 }
 
+static Value read_compact_list(Reader *r, unsigned depth);
+static Value read_compact_quote(const char *operator, Value operand);
 static inline Value read_form(Reader *r, unsigned depth) {
     if (depth > 1024) read_error(r, "source nesting too deep");
     whitespace(r);
@@ -376,12 +379,14 @@ static inline Value read_form(Reader *r, unsigned depth) {
         }
         Value quoted = read_form(r, depth + 1);
         if (quoted.tag == END) read_error(r, "missing quoted form");
+        if (r->data) return read_compact_quote(op, quoted);
         Value form = cons(symbol(op), cons(quoted, nil()));
         form.source_line = start_line;
         return form;
     }
     if (r->ch == '(') {
         advance(r);
+        if (r->data) return read_compact_list(r, depth);
         Value list = nil();
         Value *tail = &list;
         whitespace(r);
