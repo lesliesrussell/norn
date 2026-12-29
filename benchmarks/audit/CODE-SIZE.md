@@ -35,3 +35,9 @@ ownership-changing objects were executed.
   The matched arena run measured 0.248 s versus 0.173 s, or 1.43×.
   Sharing every mixed operation measured 1.63× even with the runtime
   fast paths and was dropped.
+
+* Scheduling bodies from actual direct calls and function values removed
+  unused borrowed and owned entries. The compiler object fell to
+  1,633,744 bytes and the IR to about 5.8 MB. The matched benchmark was
+  0.246 s versus 0.171 s, or 1.44×. The native benchmark adapters now
+  explicitly reference the entries they call from outside the Norn code.

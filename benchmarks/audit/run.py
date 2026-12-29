@@ -11,6 +11,9 @@ OUT = ROOT / "build/benchmark-audit-llvm"
 OUT.mkdir(parents=True, exist_ok=True)
 CASES = {"fib": (25, 75025), "arithmetic": (100000, 625017),
          "list": (10000, 50005000)}
+# The native adapters appended below call these entries directly.
+ENTRY_POINTS = {"fib": ("fib",), "arithmetic": ("arithmetic",),
+                "list": ("build-list", "sum-list")}
 CC = os.environ.get("CC", "cc")
 CFLAGS = ("-std=c17", "-O3", "-Wall", "-Wextra", "-Werror")
 
@@ -31,7 +34,9 @@ def build():
         source = ROOT / f"benchmarks/{name}.norn"
         kernel = OUT / f"{name}-kernels.norn"
         text = source.read_text()
-        kernel.write_text(text[:text.index("\n(let* ((input (read)))")] + "\n")
+        definitions = text[:text.index("\n(let* ((input (read)))")]
+        entry_values = "".join(f"\n#'{name}\n" for name in ENTRY_POINTS[name])
+        kernel.write_text(definitions + entry_values)
         ir = OUT / f"{name}-norn.ll"
         with ir.open("w") as stream:
             cmd = [ROOT / "nornc", kernel]

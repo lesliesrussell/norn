@@ -11,7 +11,10 @@ build.mkdir(parents=True, exist_ok=True)
 cc = [os.environ.get("CC", "cc"), "-arch", "arm64", "-O3"]
 driver = "benchmarks/audit/driver.c"
 source = "benchmarks/arrays/kernels"
-ir = subprocess.check_output(["./nornc", source + ".norn"], text=True)
+# Keep the owned entries referenced by the native adapters below.
+kernel = build / "kernels.norn"
+kernel.write_text(Path(source + ".norn").read_text() + "\n#'run-sum\n#'run-sort\n#'run-matrix\n")
+ir = subprocess.check_output(["./nornc", kernel], text=True)
 runtime = build / "runtime.c"
 runtime.write_text('#define main norn_unused_main\n#include "native_runtime.c"\n')
 obj = build / "runtime.o"
