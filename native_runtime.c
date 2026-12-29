@@ -1014,7 +1014,7 @@ static Value read_compact_quote(const char *operator, Value operand) {
     return (Value){.tag = PAIR, .as.pair = head};
 }
 
-struct WordPair *nr_word_cons(uint64_t head, struct WordPair *tail, uint64_t element_type) {
+static unsigned word_cell_kind(uint64_t element_type) {
     unsigned kind = 0;
     while (element_type % WORD_TYPE_BASE == WORD_LIST) {
         kind += 4;
@@ -1022,7 +1022,11 @@ struct WordPair *nr_word_cons(uint64_t head, struct WordPair *tail, uint64_t ele
     }
     if (element_type < WORD_INT || element_type > WORD_STRING || kind + element_type - 1 > WORD_KIND_MASK)
         fail("invalid typed list element type");
-    return new_word_cell(head, tail, kind + element_type - 1);
+    return kind + (unsigned)element_type - 1;
+}
+
+struct WordPair *nr_word_cons(uint64_t head, struct WordPair *tail, uint64_t element_type) {
+    return new_word_cell(head, tail, word_cell_kind(element_type));
 }
 typedef struct ListPosition ListPosition;
 struct ListPosition { const ListPosition *parent; size_t index; };
@@ -1047,12 +1051,15 @@ static int copy_checked_list(Value list, uint64_t type, struct WordPair **output
     struct WordPair *result = NULL;
     struct WordPair **tail = &result;
     ListPosition element = {position, 0};
+    unsigned kind = word_cell_kind(type);
     while (list.tag != NIL) {
         if (list.tag != PAIR && list.tag != TYPED_LIST) {
             checked_list_error(position, "a proper list");
             goto failed;
         }
-        Value value = prim_car(&list);
+        struct WordPair *compact = list.tag == PAIR && is_compact_pair(list.as.pair)
+                                       ? compact_cell(list.as.pair) : NULL;
+        Value value = compact ? sexp_value((Value *)(uintptr_t)compact->head) : prim_car(&list);
         ++element.index;
         uint64_t word;
         const char *expected;
@@ -1087,9 +1094,11 @@ static int copy_checked_list(Value list, uint64_t type, struct WordPair **output
         }
         default: fail("invalid checked-list element type");
         }
-        *tail = nr_word_cons(word, NULL, type);
+        *tail = new_word_cell(word, NULL, kind);
         tail = &(*tail)->tail;
-        list = prim_cdr(&list);
+        if (compact)
+            list = compact->tail ? (Value){.tag = PAIR, .as.pair = (struct Pair *)compact->tail} : nil();
+        else list = prim_cdr(&list);
         continue;
 
     wrong_element:
