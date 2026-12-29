@@ -89,7 +89,7 @@ _compiler: _stage2
     @{{rebuild}} nornc build/norn-stage2 -- cp -p build/norn-stage2
 
 check:
-    {{guard}} {{recipe}} _check
+    {{guard}} --job-seconds 300 {{recipe}} _check
 
 [private]
 _check: _check-word-abi
@@ -104,7 +104,7 @@ _check-word-abi: _build
     sh tests/check-word-abi.sh
 
 check-debug:
-    {{guard}} sh tests/check-debug.sh
+    {{guard}} --job-seconds 840 sh tests/check-debug.sh
 
 bench: build
     python3 benchmarks/run.py --stage {{quote(stage)}}

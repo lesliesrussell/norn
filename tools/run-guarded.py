@@ -1,4 +1,5 @@
 """Serialize Norn jobs on this machine and supervise their process group."""
+import argparse
 import collections
 import fcntl
 import os
@@ -59,7 +60,7 @@ def interrupt(signum, _frame):
     raise InterruptedError(f"interrupted by signal {signum}")
 
 
-def supervise(command):
+def supervise(command, *, job_seconds=JOB_SECONDS):
     initial_swap = swap_mib()
     print(f"Starting swap: {initial_swap:.2f} MiB", flush=True)
     start = time.monotonic()
@@ -85,14 +86,18 @@ def supervise(command):
                 break
 
             for _, pid, name in members:
+                # Darwin ps can report an executable as "(bash)" instead of
+                # its path when the process runs under Rosetta.
+                if Path(name).name.strip("()") in WRAPPERS:
+                    continue
                 age = now - first_seen.setdefault(pid, now)
-                if Path(name).name not in WRAPPERS and age >= PROCESS_SECONDS:
+                if age >= PROCESS_SECONDS:
                     reason = f"process exceeded {PROCESS_SECONDS} seconds: PID {pid} {name}"
                     break
             if reason:
                 break
-            if now - start >= JOB_SECONDS:
-                reason = f"job exceeded {JOB_SECONDS} seconds"
+            if now - start >= job_seconds:
+                reason = f"job exceeded {job_seconds} seconds"
                 break
 
             if now >= next_swap:
@@ -138,8 +143,12 @@ def supervise(command):
 
 
 def main(command):
-    if not command:
-        raise SystemExit("usage: python3 tools/run-guarded.py command [arguments...]")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--job-seconds", type=int, default=JOB_SECONDS)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args(command)
+    if not args.command or args.job_seconds <= 0:
+        parser.error("a command and a positive job limit are required")
     lock_path = f"/tmp/norn-jobs-{os.getuid()}.lock"
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+") as lock:
@@ -151,7 +160,7 @@ def main(command):
             raise SystemExit("Another Norn build or suite holds the machine lock")
         for signum in (signal.SIGINT, signal.SIGTERM):
             signal.signal(signum, interrupt)
-        return supervise(command)
+        return supervise(args.command, job_seconds=args.job_seconds)
 
 
 if __name__ == "__main__":

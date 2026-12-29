@@ -3,7 +3,7 @@
 ## Machine rules
 
 - Run one Norn build or test suite at a time across all checkouts. Use the public Just recipes or run focused builds and tests through `python3 tools/run-guarded.py COMMAND`. The debug recipe already holds the lock while its clean checkout runs the inner suite.
-- The guard samples process-group RSS every 100 ms. It stops the group above 8 GB total RSS or 4 GB in one process, when swap grows by 256 MiB within 10 seconds, when a test or build executable runs for 180 seconds, or when the enclosing job runs for 30 minutes. After a limit is crossed, report the largest process and stop before starting another job.
+- The guard samples process-group RSS every 100 ms. It stops the group above 8 GB total RSS or 4 GB in one process, when swap grows by 256 MiB within 10 seconds, or when a test or build executable runs for 180 seconds. The enclosing job has its own deadline, including for coordinating shells. Use 5 minutes for `just check`, 14 minutes for `just check-debug`, and 30 minutes by default for other guarded jobs. After a limit is crossed, report the largest process and stop before starting another job.
 - Run `just check` and then `just check-debug` serially. Report peak job RSS for each. Run benchmarks separately when requested.
 
 ## Code rules

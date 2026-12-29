@@ -1,4 +1,4 @@
-"""Exercise the guard's stop decisions without allocating memory or waiting."""
+"""Exercise the guard's stop decisions with lightweight processes."""
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import fcntl
@@ -17,7 +17,7 @@ guard = supervise.__globals__
 
 
 class GuardLimits(unittest.TestCase):
-    def assert_stopped(self, rows, times, swaps, expected):
+    def assert_stopped(self, rows, times, swaps, expected, **limits):
         proc = Mock(pid=100)
         proc.poll.return_value = None
         clock = SimpleNamespace(monotonic=Mock(side_effect=times), sleep=Mock())
@@ -27,7 +27,7 @@ class GuardLimits(unittest.TestCase):
             with patch.object(subprocess, "Popen", return_value=proc) as launch, \
                  patch.object(os, "killpg") as kill, \
                  redirect_stdout(StringIO()), redirect_stderr(err):
-                self.assertEqual(supervise(["test-job"]), 125)
+                self.assertEqual(supervise(["test-job"], **limits), 125)
         launch.assert_called_once_with(["test-job"], start_new_session=True)
         kill.assert_called_once_with(100, signal.SIGKILL)
         proc.wait.assert_called_once_with()
@@ -70,8 +70,16 @@ class GuardLimits(unittest.TestCase):
         self.assert_stopped(rows, [0, 0, 180], [0, 0], "process exceeded 180 seconds: PID 100")
 
     def test_suite_timeout(self):
-        rows = [(1024, 100, "/usr/local/bin/just")]
-        self.assert_stopped(rows, [0, 0, 1800], [0, 0], "job exceeded 1800 seconds")
+        rows = [(1024, 100, "(bash)")]
+        self.assert_stopped(rows, [0, 0, 840], [0, 0], "job exceeded 840 seconds",
+                            job_seconds=840)
+
+    def test_suite_can_run_several_short_steps(self):
+        command = ["bash", "-ec", "for i in 1 2 3 4 5; do sleep 0.2; done"]
+        with patch.dict(guard, {"swap_mib": Mock(return_value=0),
+                                "PROCESS_SECONDS": 0.5, "POLL_SECONDS": 0.02}), \
+             redirect_stdout(StringIO()):
+            self.assertEqual(supervise(command, job_seconds=5), 0)
 
     def test_fast_swap_growth(self):
         rows = [(1024, 101, "/tmp/test")]
