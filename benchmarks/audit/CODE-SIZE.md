@@ -85,3 +85,11 @@ It passes an existing list while a callback clears and replaces the
 original binding, recurses through read-only borrowers, and covers
 success and early failure during argument evaluation through `try`.
 The test runs with the counted debug runtime and under sanitizers.
+
+In ten interleaved native arm64 runs, the arithmetic, array sum, sort,
+and matrix kernels differed from `bf06d28` by at most 0.6% at their fixed
+input sizes. Their median times in microseconds were 110.64 → 110.95,
+44.48 → 44.44, 6.35 → 6.39, and 15.73 → 15.80 respectively.
+
+Both `make check` and `make check-debug` passed, including byte-for-byte
+rebuilds on arm64 and x86-64.
