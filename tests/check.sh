@@ -94,6 +94,15 @@ link_program "$tmp/everyday-lists.o" "$tmp/everyday-lists"
 (ulimit -s 256; python3 tests/everyday-lists.py "$tmp/everyday-lists")
 (ulimit -s 256; python3 tests/everyday-lists.py "$tmp/everyday-lists" --large)
 
+./nornc - -o "$tmp/archived-append" <<'NORN'
+(defun old-style-append (left right) (append left right))
+(prin1 (old-style-append '(one two) '(three)))
+(terpri)
+NORN
+printf '%s\n' '(one two three)' > "$tmp/expected"
+"$tmp/archived-append" > "$tmp/actual"
+cmp "$tmp/expected" "$tmp/actual"
+
 ./nornc bootstrap.norn -o "$tmp/stage3.o"
 file "$tmp/stage3.o" | grep -F "Mach-O 64-bit object $NORN_ARCH" >/dev/null
 cmp build/norn-stage2.o "$tmp/stage3.o"

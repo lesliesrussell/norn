@@ -2,6 +2,7 @@
 """Compare native arm64 Norn with plain and checked C at -O3."""
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
 
@@ -11,21 +12,27 @@ build.mkdir(parents=True, exist_ok=True)
 cc = [os.environ.get("CC", "cc"), "-arch", "arm64", "-O3"]
 driver = "benchmarks/audit/driver.c"
 source = "benchmarks/arrays/kernels"
-# Keep the owned entries referenced by the native adapters below.
-kernel = build / "kernels.norn"
-kernel.write_text(Path(source + ".norn").read_text() + "\n#'run-sum\n#'run-sort\n#'run-matrix\n")
-ir = subprocess.check_output(["./nornc", kernel], text=True)
 runtime = build / "runtime.c"
 runtime.write_text('#define main norn_unused_main\n#include "native_runtime.c"\n')
 obj = build / "runtime.o"
 subprocess.run([*cc, "-std=c17", "-I.", "-Ibuild", "-c", runtime, "-o", obj], check=True)
 
 cases = [
-    ("sum", 5, 100000, 5000050000),
-    ("sort", 6, 192, sum(i * i for i in range(1, 193))),
-    ("matrix", 7, 24, 2 * 24**3),
+    ("sum", 100000, 5000050000),
+    ("sort", 192, sum(i * i for i in range(1, 193))),
+    ("matrix", 24, 2 * 24**3),
 ]
-for name, function, size, expected in cases:
+kernel_source = Path(source + ".norn").read_text()
+for name, size, expected in cases:
+    # Request just the named function and read its generated entry from its closure.
+    kernel = build / f"{name}.norn"
+    kernel.write_text(kernel_source + f"\n#'run-{name}\n")
+    ir = subprocess.check_output(["./nornc", kernel], text=True)
+    entries = re.findall(r"^@norn_static_closure_\w+ = private constant .*?ptr @(norn_function_\d+)\b",
+                         ir, re.MULTILINE)
+    if len(entries) != 1:
+        raise RuntimeError(f"expected one generated entry for run-{name}, found {entries}")
+    function = entries[0]
     path = build / (name + ".ll")
     path.write_text(ir + f"""
 define void @prepare() {{
@@ -33,7 +40,7 @@ define void @prepare() {{
     ret void
 }}
 define i64 @compute(i64 %input) {{
-    %answer = call tailcc i64 @norn_function_{function}(ptr null, i64 %input)
+    %answer = call tailcc i64 @{function}(ptr null, i64 %input)
     ret i64 %answer
 }}
 """)

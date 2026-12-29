@@ -77,6 +77,16 @@ everything it owns except references transferred to the callee. No cleanup
 runs after a tail call. Releasing long or deeply nested data uses constant
 call stack space.
 
+The two-argument mixed call to `append` can also be used from a function
+with an undeclared result. In v0.2.0 the binary primitive produced a boxed
+value in this context. The variadic library implementation returns a raw
+mixed-list word, so this call site boxes the result at the boundary.
+
+The arena rebuild benchmark compiles its archived source unchanged and
+checks byte-identical emitted IR. Its rebuilt driver uses the archived
+macro source with the current runtime ABI. The array benchmark requests
+each kernel by name and reads the generated entry from its closure.
+
 Lowering a loop to jumps does not grant it the small recursive
 function's reference-count inlining policy. The loop keeps the shared
 count paths it would use in its enclosing context. Applying the same

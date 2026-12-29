@@ -42,9 +42,7 @@ def historical_compiler(cc, arch):
         arena_tree.mkdir(exist_ok=True)
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:
             files.extractall(arena_tree, filter="data")
-    # Keep the historical link flags while reusing the current build recipes.
-    run(["just", "--justfile", ROOT / "justfile", "--working-directory", arena_tree,
-         f"CC={cc}", f"NORN_ARCH={arch}", "link_flags=", "_compiler"],
+    run(["make", "-C", arena_tree, "-j1", f"CC={cc}", f"NORN_ARCH={arch}", "nornc"],
         stdout=subprocess.DEVNULL)
     return arena_tree / "nornc"
 
@@ -55,12 +53,19 @@ def prepare(arena_binary=None):
     input_path.write_bytes(fixed_input())
     cc = os.getenv("CC", "cc")
     arch = os.getenv("NORN_ARCH") or os.uname().machine
-    arena = arena_binary or historical_compiler(cc, arch)
+    historical = historical_compiler(cc, arch)
+    arena = arena_binary or historical
     rebuilt = BUILD / "rebuilt"
     obj = BUILD / "rebuilt.o"
     run([ROOT / "nornc", input_path, "-o", obj], env={**os.environ, "NORN_ARCH": arch})
-    run([*shlex.split(cc), "-arch", arch, "-Wl,-dead_strip", obj,
-         ROOT / "build/norn-driver.o", "-o", rebuilt])
+    # The archived compiler recognizes the old macro language and binary
+    # append. Use its bundled macro source with the current runtime ABI.
+    driver = BUILD / "archived-driver.o"
+    compiler = shlex.split(cc)
+    run([*compiler, "-arch", arch, "-O2", "-std=c17", "-DNORN_COMPILER_DRIVER",
+         "-DNORN_ARCHIVED_MACROS", "-I", historical.parent / "build",
+         "-c", ROOT / "native_runtime.c", "-o", driver])
+    run([*compiler, "-arch", arch, "-Wl,-dead_strip", obj, driver, "-o", rebuilt])
     return input_path, {"arena": arena.resolve(), "rebuilt": rebuilt}, obj
 
 

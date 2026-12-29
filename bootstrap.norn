@@ -4400,6 +4400,8 @@
           (let* ((signature (llvm-entry-type op globals))
                  (result (if signature (caddr signature) (caddr (declared-ftype op globals)))))
             (cond ((eql result 'sexp) (llvm-call op args locals globals tail))
+                  ((and (eql op 'append) (eql result 'list) (= (list-length args) 2))
+                   (llvm-finish-value (llvm-box-value (llvm-call op args locals globals nil) 'list) tail))
                   (*abi-audit*
                    (abi-mismatch form (list 'sexp result))
                    (llvm-mixed-argument-values args locals globals)

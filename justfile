@@ -110,7 +110,10 @@ bench: build
     python3 benchmarks/run.py --stage {{quote(stage)}}
 
 bench-arena-rebuild: build
-    python3 benchmarks/audit/arena_rebuild.py
+    {{guard}} python3 benchmarks/audit/arena_rebuild.py
+
+bench-arrays: build
+    {{guard}} python3 benchmarks/arrays/run.py
 
 profile-arena-rebuild: build
     python3 -B benchmarks/audit/profile_arena.py

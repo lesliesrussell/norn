@@ -102,7 +102,7 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `car` | `(car '(1 2))` | Present for proper lists and `nil`. No dotted-cell input. Typed lists may return an unboxed element. |
 | `cdr` | `(cdr '(1 2))` | Present for proper lists and `nil`. The result can share the original tail. No arbitrary dotted result. |
 | `list` | `(list 1 'two "three")` | Present for zero or more values in Norn's storable domain. Native calls may specialize homogeneous lists. Uniquely owned resources cannot be elements. |
-| `append` | `(append '(1) '(2 3))` | Partly working. Zero or more proper lists. Copies all prefixes and shares the final list. A dotted final object is intentionally unsupported. |
+| `append` | `(append '(1) '(2 3))` | Partly working. Zero or more proper lists. Copies all prefixes and shares the final list. Two-argument calls also work in bodies with an undeclared result type. A dotted final object is intentionally unsupported. |
 | `first` | `(first '(1 2))` | Present for proper lists or `nil`. |
 | `second` | `(second '(1 2))` | Present for proper lists or `nil`. |
 | `third` | `(third '(1 2 3))` | Present for proper lists or `nil`. |
@@ -175,7 +175,7 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `specialize` | `(specialize map-words (fixnum fixnum))` | Present, Norn form. Instantiates a `forall` declaration with concrete types at compile time. |
 | `clone` | `(clone '(a (b)))` | Present, Norn primitive. Copies mixed pair trees. Other values can be returned unchanged. No universal deep-copy contract. |
 
-List operations accept any shareable element type, including heterogeneous mixed lists and views of typed lists. Results use the mixed representation where needed. Use `checked-list` to recover a specific typed representation. List callbacks normally take mixed `sexp` arguments, one per list, and may return any shareable value. Direct references to the supported integer operators and predicates get checked adapters. First-class calls use the declared signatures; macro conveniences such as extra lists and keyword parsing apply to direct calls.
+List operations accept heterogeneous mixed lists and mixed views of typed lists. Among the everyday list operations, `length` has a typed traversal. `first`, `second`, `third`, `rest`, `nth`, `nthcdr`, `last`, `reverse`, `append`, `mapcar`, `mapc`, `reduce`, `find`, `position`, `member`, `assoc`, `remove`, `remove-if`, `remove-if-not`, `remove-duplicates`, `every`, `some`, `count-if`, and `sort` use the mixed-list interface. A mixed view can share a typed spine, and `checked-list` produces a concrete typed result when needed. List callbacks normally take mixed `sexp` arguments, one per list, and may return any shareable value. Direct references to the supported integer operators and predicates get checked adapters. First-class calls use the declared signatures. Extra lists and keyword parsing apply to direct calls.
 
 Direct arithmetic and comparison calls evaluate every operand once, left to right, before combining values. Two-operand calls use the original binary lowering.
 

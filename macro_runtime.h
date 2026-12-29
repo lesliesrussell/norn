@@ -547,6 +547,7 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
         }
         return at_line(cons(op, cons(subject, arms)), line);
     }
+#ifndef NORN_ARCHIVED_MACROS
     if (word(op, "append") && !find_definition(context->functions, "append")) {
         Value boxed = nil();
         Value *tail = &boxed;
@@ -557,6 +558,7 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
         }
         return at_line(cons(op, boxed), line);
     }
+#endif
     if (word(op, "quasiquote"))
         return expand_form(at_line(quasiquote(only_operand(form), 1), line), context, depth + 1);
     if (word(op, "unquote") || word(op, "unquote-splicing"))
@@ -617,6 +619,7 @@ static inline int mentions_macroexpand(Value form) {
 }
 /* Each library declaration introduces the function immediately after it.
    Select definitions after macro expansion so macro-generated calls count. */
+#ifndef NORN_ARCHIVED_MACROS
 static Value read_core_library(void) {
     FILE *file = fmemopen(norn_core_library, sizeof(norn_core_library) - 1, "r");
     if (!file) fail("could not open core library");
@@ -677,6 +680,7 @@ static Value include_core_library(Value program, MacroContext *context) {
     }
     return program;
 }
+#endif
 
 static inline Value expand_program(Value forms) {
     MacroContext *context = macro_context(1);
@@ -705,7 +709,9 @@ static inline Value expand_program(Value forms) {
             declaration_tail = &declaration_tail->as.pair->rest;
         }
     }
+#ifndef NORN_ARCHIVED_MACROS
     result = include_core_library(result, context);
+#endif
     if (install) result = cons(list2(symbol("install-macros"), quotation(declarations)), result);
     destroy_macro_context(context);
     return result;
