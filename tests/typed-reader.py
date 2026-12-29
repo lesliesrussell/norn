@@ -49,3 +49,6 @@ with tempfile.TemporaryDirectory() as directory:
     path.write_bytes(b"\n1/2\n")
     result = subprocess.run([program, path], capture_output=True, timeout=5)
     assert result.returncode != 0 and f"{path}:2: unsupported number: 1/2".encode() in result.stderr, result
+
+result = invoke(b'(1 ("\x00a\x00"))')
+assert result.returncode == 0 and result.stdout == b'1\n"\x00a\x00"\nt\n', result

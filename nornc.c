@@ -162,9 +162,9 @@ static Expr quoted(Value v) {
     }
     Expr e = start(literal_type(v));
     if (v.tag == STR) {
-        fputs("return string(static_string(", stdout);
-        c_string(string_text(v.as.string));
-        puts("));");
+        fputs("return string(static_string_bytes(", stdout);
+        c_string_bytes(string_text(v.as.string), string_length(v.as.string));
+        printf(", %zu));\n", string_length(v.as.string));
         return finish(e);
     }
     fputs("return ", stdout);

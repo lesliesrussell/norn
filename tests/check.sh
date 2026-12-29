@@ -252,6 +252,14 @@ done
 link_program "$tmp/typed-reader.o" "$tmp/typed-reader"
 python3 tests/typed-reader.py "$tmp/typed-reader"
 
+./nornc tests/string-basics.norn -o "$tmp/string-basics.o"
+link_program "$tmp/string-basics.o" "$tmp/string-basics"
+python3 tests/string-basics.py "$tmp/string-basics" ./nornc ./build/norn-seed "$NORN_ARCH"
+
+reject 'unhandled failing call. Use try or handle' <<'NORN'
+(parse-integer "12")
+NORN
+
 "$NORN_CC" -arch "$NORN_ARCH" -O2 -std=c17 -DNORN_RC_DEBUG -I. -Ibuild \
     tests/string-alignment.c -o "$tmp/string-alignment"
 "$tmp/string-alignment"

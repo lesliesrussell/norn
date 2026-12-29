@@ -302,8 +302,32 @@ executable name.
 
 The standard error union is `(defunion io-error
 (io-failure (operation symbol) (code fixnum)))`. A read at end of
-file succeeds with the empty string. File reads are text operations
-and report an I/O error for embedded NUL bytes.
+file succeeds with the empty string. File reads and writes preserve zero bytes.
+File paths containing a zero byte fail with an I/O error before the OS call.
+
+## Immutable strings
+
+A Norn string stores its byte length and payload. Heap strings carry a length
+header in their reference-counted box, and LLVM emits static strings with the
+same header followed by their literal bytes. Static and C-supplied strings
+enter through the aligned or counted constructors. A trailing zero byte is
+kept for C interoperability, outside the counted payload. It does not end a
+Norn string. The literal reader and printer, comparison, and file reads and
+writes use the full counted payload. Command-line arguments are copied from
+C strings and then used as counted Norn values.
+
+`length` returns a string's stored length in constant time. `string-byte`
+returns an unsigned byte as a fixnum. `subseq` copies a half-open range into a
+new string, with the end defaulting to the stored length. Lengths, indices and
+ranges count UTF-8 bytes, so a range may split a multibyte character. Invalid
+indices or ranges stop with a bounds diagnostic. `join-strings` walks a
+`(list-of string)` to size the result, then copies into a single allocation.
+
+`integer-to-string` writes a signed decimal fixnum. `parse-integer` accepts
+only an optional sign followed by one or more decimal digits that fit in a
+signed 64-bit integer. Whitespace and trailing bytes are rejected. Its
+`:fails parse-integer-error` union has `invalid-integer` and
+`integer-out-of-range` cases, each carrying the original text.
 
 ## Number tokens
 
@@ -328,8 +352,9 @@ The operations accept the same whitespace, line comments, decimal fixnums,
 quoted strings, and parenthesis syntax as the Lisp reader. They stream typed
 values directly. Entering or leaving a list consumes its delimiter and
 returns true. Lists may nest. An unmatched close, unexpected EOF inside a
-list, non-fixnum input, integers outside the signed 64-bit range, invalid
-strings, and I/O errors are failures. `data-end-p` skips whitespace and
-comments, returns true at top-level EOF, and reports EOF inside an open list.
+list, non-fixnum input, integers outside the signed 64-bit range, unterminated
+strings, and I/O errors are failures. Quoted strings may contain zero bytes.
+`data-end-p` skips whitespace and comments, returns true at top-level EOF,
+and reports EOF inside an open list.
 A failed operation does not rewind the file. Closing or dropping a file
 releases its reader state even if a list is still open.

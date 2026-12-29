@@ -532,3 +532,8 @@
             (if (null ,input) (to-sexp ,(if (eq name '+) 0 1))
                 (%reduce ,function ,input)))))
       (t `(%reduce ,function (to-sexp ,items))))))
+
+(defmacro subseq (text start &rest end)
+  (cond ((null end) `(%string-subseq-from ,text ,start))
+        ((null (cdr end)) `(%string-subseq ,text ,start ,(car end)))
+        (t (macro-error end '|subseq expects a string, start, and optional end|))))

@@ -99,36 +99,42 @@ typedef struct AtomEntry AtomEntry;
 struct AtomEntry {
     AtomEntry *next;
     Value value;
-    size_t length;
+    NornString string;
     _Alignas(8) char text[];
 };
+_Static_assert(offsetof(AtomEntry, text) == offsetof(AtomEntry, string) + sizeof(NornString),
+               "static string header and payload layout");
 static AtomEntry *symbol_table[ATOM_BUCKETS], *string_literals[ATOM_BUCKETS];
 static void register_managed_cleanup(void);
 
-static Value *interned_symbol_span(const unsigned char *text, size_t length, int fold) {
+static AtomEntry *interned_atom_span(const unsigned char *text, size_t length, int fold) {
     size_t hash = 0;
     for (size_t i = 0; i < length; ++i)
         hash = hash * 33 + (fold ? tolower(text[i]) : text[i]);
     AtomEntry **bucket = &symbol_table[hash % ATOM_BUCKETS];
     for (AtomEntry *entry = *bucket; entry; entry = entry->next) {
-        if (entry->length != length) continue;
+        if (entry->string.length != length) continue;
         size_t i = 0;
         while (i < length && (unsigned char)entry->text[i] == (fold ? tolower(text[i]) : text[i]))
             ++i;
-        if (i == length) return &entry->value;
+        if (i == length) return entry;
     }
     if (length >= SIZE_MAX - sizeof(AtomEntry)) fail("symbol too long");
     register_managed_cleanup();
     AtomEntry *entry = malloc(sizeof(*entry) + length + 1);
     if (!entry) fail("out of memory");
     *entry = (AtomEntry){.next = *bucket, .value = {.tag = SYM, .as.symbol = entry->text},
-                         .length = length};
+                         .string = {.length = length}};
     for (size_t i = 0; i < length; ++i)
         entry->text[i] = (char)(fold ? tolower(text[i]) : text[i]);
     entry->text[length] = 0;
     entry->value.integer_owner = &entry->value;
     *bucket = entry;
-    return &entry->value;
+    return entry;
+}
+
+static Value *interned_symbol_span(const unsigned char *text, size_t length, int fold) {
+    return &interned_atom_span(text, length, fold)->value;
 }
 
 static Value *interned_symbol(const char *name) {
@@ -151,20 +157,24 @@ static Value *constant_string_value(const NornString *text) {
 }
 
 /* C text has no alignment contract. Intern a copy before forming a static word. */
-static const NornString *static_string(const char *text) {
-    const NornString *word = (const NornString *)intern_symbol(text);
+static const NornString *static_string_bytes(const char *text, size_t length) {
+    const NornString *word = &interned_atom_span((const unsigned char *)text, length, 0)->string;
 #ifdef NORN_RC_DEBUG
     constant_string_value(word);
 #endif
     return word;
 }
 
-/* Generated literals are emitted at eight-byte alignment by the compiler. */
-void nr_register_static_strings(const char *const *literals) {
+static const NornString *static_string(const char *text) {
+    return static_string_bytes(text, strlen(text));
+}
+
+/* Generated literals have the same aligned length header as C static words. */
+void nr_register_static_strings(const NornString *const *literals) {
 #ifdef NORN_RC_DEBUG
     for (; *literals; ++literals) {
         if ((uintptr_t)*literals & 7) fail("misaligned Norn string literal");
-        constant_string_value((const NornString *)*literals);
+        constant_string_value(*literals);
     }
 #else
     (void)literals;
@@ -390,22 +400,137 @@ void nr_release_string(const NornString *word) {
     free_managed(box);
 }
 
-static const NornString *read_counted_string(const char *text) {
-    size_t length = strlen(text) + 1;
-    if (length > SIZE_MAX - sizeof(StringBox)) fail("string too long");
+static const NornString *string_word(StringBox *box) {
+    return (const NornString *)((uintptr_t)box | STRING_BOX_TAG);
+}
+
+static StringBox *new_string_box(size_t length) {
+    if (length > INT64_MAX || length >= SIZE_MAX - sizeof(StringBox)) fail("string too long");
     register_managed_cleanup();
-    StringBox *box = allocate_managed(sizeof(*box) + length, MANAGED_STRING);
-    if (!box) fail("out of memory");
-    *box = (StringBox){.references = 1, .build_next = building_values->strings};
+    StringBox *box = allocate_managed(sizeof(*box) + length + 1, MANAGED_STRING);
+    *box = (StringBox){.references = 1, .string = {.length = length}};
 #ifdef NORN_RC_DEBUG
     box->next = string_boxes;
     box->previous = &string_boxes;
     if (string_boxes) string_boxes->previous = &box->next;
     string_boxes = box;
 #endif
+    box->text[length] = 0;
+    return box;
+}
+
+static StringBox *copy_string_bytes(const char *text, size_t length) {
+    StringBox *box = new_string_box(length);
+    if (length) memcpy(box->text, text, length);
+    return box;
+}
+
+static const NornString *build_string(StringBox *box) {
+    box->build_next = building_values->strings;
     building_values->strings = box;
-    memcpy(box->text, text, length);
-    return (const NornString *)((uintptr_t)box | STRING_BOX_TAG);
+    return string_word(box);
+}
+
+static const NornString *read_counted_string_bytes(const char *text, size_t length) {
+    return build_string(copy_string_bytes(text, length));
+}
+
+static const NornString *read_counted_string(const char *text) {
+    return read_counted_string_bytes(text, strlen(text));
+}
+
+int64_t nr_string_length(const NornString *word) {
+    return (int64_t)string_length(word);
+}
+
+int64_t nr_string_byte(const NornString *word, int64_t index) {
+    if (index < 0 || (uint64_t)index >= string_length(word))
+        fail("string byte index out of bounds");
+    return ((const unsigned char *)string_text(word))[index];
+}
+
+static StringBox *substring(const NornString *word, int64_t start, int64_t end) {
+    if (start < 0 || end < start || (uint64_t)end > string_length(word))
+        fail("string subseq bounds out of range");
+    return copy_string_bytes(string_text(word) + start, (size_t)(end - start));
+}
+
+const NornString *nr_string_subseq(const NornString *word, int64_t start, int64_t end) {
+    return string_word(substring(word, start, end));
+}
+
+const NornString *nr_string_subseq_from(const NornString *word, int64_t start) {
+    return nr_string_subseq(word, start, nr_string_length(word));
+}
+
+static const NornString *string_value(Value value) {
+    if (value.tag != STR) fail("expected a string");
+    return value.as.string;
+}
+
+static StringBox *join_strings(Value list) {
+    size_t length = 0;
+    for (Value cursor = list; cursor.tag != NIL; cursor = prim_cdr(&cursor)) {
+        size_t size = string_length(string_value(prim_car(&cursor)));
+        if (size > INT64_MAX - length) fail("string too long");
+        length += size;
+    }
+    StringBox *box = new_string_box(length);
+    char *destination = box->text;
+    for (; list.tag != NIL; list = prim_cdr(&list)) {
+        const NornString *word = string_value(prim_car(&list));
+        size_t size = string_length(word);
+        memcpy(destination, string_text(word), size);
+        destination += size;
+    }
+    return box;
+}
+
+const NornString *nr_join_strings(struct WordPair *list) {
+    return string_word(join_strings(typed_list(list, WORD_STRING)));
+}
+
+static StringBox *integer_string(int64_t number) {
+    char text[sizeof("-9223372036854775808")];
+    int length = snprintf(text, sizeof(text), "%" PRId64, number);
+    if (length < 0 || (size_t)length >= sizeof(text)) fail("integer formatting failed");
+    return copy_string_bytes(text, (size_t)length);
+}
+
+const NornString *nr_integer_to_string(int64_t number) {
+    return string_word(integer_string(number));
+}
+
+static Value prim_length(const Value *args) {
+    Value value = args[0];
+    if (value.tag == STR) return integer(nr_string_length(value.as.string));
+    int64_t length = 0;
+    for (; value.tag != NIL; value = prim_cdr(&value)) {
+        if (value.tag != PAIR && value.tag != TYPED_LIST) fail("length expects a string or list");
+        ++length;
+    }
+    return integer(length);
+}
+
+static Value prim_string_byte(const Value *args) {
+    return integer(nr_string_byte(string_value(args[0]), number(args[1])));
+}
+
+static Value prim_string_subseq(const Value *args) {
+    return string(build_string(substring(string_value(args[0]), number(args[1]), number(args[2]))));
+}
+
+static Value prim_string_subseq_from(const Value *args) {
+    const NornString *word = string_value(args[0]);
+    return string(build_string(substring(word, number(args[1]), nr_string_length(word))));
+}
+
+static Value prim_join_strings(const Value *args) {
+    return string(build_string(join_strings(args[0])));
+}
+
+static Value prim_integer_to_string(const Value *args) {
+    return string(build_string(integer_string(number(args[0]))));
 }
 
 static void check_strings(void) {
@@ -666,7 +791,7 @@ static void finish_building_values(ValueBuilder *builder) {
     while (builder->strings) {
         StringBox *box = builder->strings;
         builder->strings = box->build_next;
-        nr_release_string((const NornString *)((uintptr_t)box | STRING_BOX_TAG));
+        nr_release_string(string_word(box));
     }
 #ifdef NORN_C_BOOTSTRAP
     while (builder->environments) {
@@ -847,6 +972,11 @@ void nr_sexp_release(Value *word) {
     }
 }
 
+int64_t nr_sexp_length(Value *word) {
+    Value value = sexp_value(word);
+    return prim_length(&value).as.integer;
+}
+
 Value *nr_nil(void) { return &static_nil; }
 Value *nr_integer(int64_t n) { return box_integer(n); }
 Value *nr_symbol(const char *s) { return box(symbol(s)); }
@@ -870,7 +1000,7 @@ int64_t nr_divide_integer(int64_t x, int64_t y) { return checked_divide(x, y); }
 int nr_string_equal(const NornString *left, const NornString *right) {
     (void)checked_string_reference(left);
     (void)checked_string_reference(right);
-    return strcmp(string_text(left), string_text(right)) == 0;
+    return equal_strings(left, right);
 }
 Value *nr_box_symbol(const char *value) { return value ? nr_symbol(value) : nr_nil(); }
 /* The low bit distinguishes an existing typed-list view from a mixed
@@ -1458,10 +1588,28 @@ static FileResult file_failure(const char *operation, int code, const char *sign
     NativeRecord *error = nr_record_new("io-error", "io-failure", signature, 2, fields);
     return (FileResult){1, (uintptr_t)error};
 }
+FileResult nr_parse_integer(const NornString *word, const char *signature) {
+    int64_t value;
+    int kind = token_integer((const unsigned char *)string_text(word), string_length(word), &value);
+    if (kind > 0) {
+        nr_release_string(word);
+        return (FileResult){0, (uint64_t)value};
+    }
+    RecordField field = {"text", 3, (uintptr_t)word};
+    const char *variant = kind < 0 ? "integer-out-of-range" : "invalid-integer";
+    NativeRecord *error = nr_record_new("parse-integer-error", variant, signature, 1, &field);
+    return (FileResult){1, (uintptr_t)error};
+}
+
 FileResult nr_file_open(const NornString *path, int64_t mode, const char *signature) {
+    const char *text = string_text(path);
+    if (memchr(text, 0, string_length(path))) {
+        nr_release_string(path);
+        return file_failure("open", EINVAL, signature);
+    }
     register_managed_cleanup();
     NativeFile *file = allocate_managed(sizeof(*file), MANAGED_FILE);
-    *file = (NativeFile){.stream = fopen(string_text(path), mode == 1 ? "wb" : mode == 2 ? "ab" : "rb"),
+    *file = (NativeFile){.stream = fopen(text, mode == 1 ? "wb" : mode == 2 ? "ab" : "rb"),
                          .path = path, .readable = mode == 0};
     int code = errno;
     if (!file->stream) {
@@ -1500,10 +1648,6 @@ FileResult nr_file_read(NativeFile *file, const char *signature) {
         } else if (got < available) {
             got += fread(text + used + got, 1, available - got, file->stream);
         }
-        if (memchr(text + used, 0, got)) {
-            free(text);
-            return file_failure("read", EILSEQ, signature);
-        }
         used += got;
         if (got < available) {
             if (ferror(file->stream)) {
@@ -1522,18 +1666,13 @@ FileResult nr_file_read(NativeFile *file, const char *signature) {
         if (!larger) { free(text); fail("out of memory"); }
         text = larger;
     }
-    text[used] = 0;
-    ValueBuilder builder;
-    start_building_values(&builder);
-    const NornString *value = read_counted_string(text);
+    const NornString *value = string_word(copy_string_bytes(text, used));
     free(text);
-    nr_retain_string(value);
-    finish_building_values(&builder);
     return (FileResult){0, (uintptr_t)value};
 }
 FileResult nr_file_write(NativeFile *file, const NornString *value, const char *signature) {
     const char *text = string_text(value);
-    size_t length = strlen(text);
+    size_t length = string_length(value);
     errno = 0;
     size_t written = fwrite(text, 1, length, file->stream);
     int code = errno;
@@ -1623,7 +1762,7 @@ FileResult nr_data_read(NativeFile *file, uint64_t operation, const char *signat
             advance(reader);
             while (reader->ch != '"') {
                 if (reader->ch == '\\') advance(reader);
-                if (reader->ch == EOF || reader->ch == 0) {
+                if (reader->ch == EOF) {
                     reason = "invalid-string";
                     break;
                 }
@@ -1659,14 +1798,7 @@ FileResult nr_data_read(NativeFile *file, uint64_t operation, const char *signat
     reader->recover_io = 0;
     if (reason) return data_failure(file, line, reason, signature);
     if (operation == READ_STRING) {
-        unsigned char terminator = 0;
-        append_token_bytes(&string_length, &terminator, 1);
-        ValueBuilder builder;
-        start_building_values(&builder);
-        const NornString *text = read_counted_string((const char *)token_scratch);
-        nr_retain_string(text);
-        finish_building_values(&builder);
-        word = (uintptr_t)text;
+        word = (uintptr_t)string_word(copy_string_bytes((const char *)token_scratch, string_length));
     }
     return (FileResult){0, word};
 }

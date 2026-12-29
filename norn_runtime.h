@@ -97,7 +97,7 @@ struct Env { int id; Value value; Env *outer, *temporary_next; };
 static inline Value nil(void) { return (Value){.tag = NIL}; }
 static inline Value integer(int64_t n) { return (Value){.tag = INT, .as.integer = n}; }
 static inline Value symbol(const char *s) { return (Value){.tag = SYM, .as.symbol = s}; }
-typedef struct NornString NornString;
+typedef struct NornString { size_t length; } NornString;
 enum { STRING_BOX_TAG = 4 };
 typedef struct StringBox StringBox;
 struct StringBox {
@@ -106,16 +106,24 @@ struct StringBox {
 #endif
     size_t references;
     StringBox *build_next;
+    NornString string;
     char text[];
 };
 static inline StringBox *string_box_word(const NornString *word) {
     uintptr_t bits = (uintptr_t)word;
     return (bits & 7) == STRING_BOX_TAG ? (StringBox *)(bits & ~(uintptr_t)7) : NULL;
 }
+static inline size_t string_length(const NornString *word) {
+    StringBox *box = string_box_word(word);
+    return (box ? &box->string : word)->length;
+}
 static inline const char *string_text(const NornString *word) {
     StringBox *box = string_box_word(word);
-    if (box) return box->text;
-    return (const char *)word;
+    return box ? box->text : (const char *)(word + 1);
+}
+static inline int equal_strings(const NornString *left, const NornString *right) {
+    size_t length = string_length(left);
+    return length == string_length(right) && memcmp(string_text(left), string_text(right), length) == 0;
 }
 static inline Value string(const NornString *s) { return (Value){.tag = STR, .as.string = s}; }
 static struct Pair *new_interpreted_pair(void);
@@ -272,7 +280,7 @@ static inline _Noreturn void unsupported_number(const char *path, size_t line,
     NORN_EXIT(1);
 }
 static const char *intern_symbol(const char *name);
-static const NornString *read_counted_string(const char *text);
+static const NornString *read_counted_string_bytes(const char *text, size_t length);
 static Value *interned_symbol_span(const unsigned char *text, size_t length, int fold);
 static unsigned char *token_scratch;
 static size_t token_capacity;
@@ -440,7 +448,7 @@ static inline Value read_form(Reader *r, unsigned depth) {
         if (!text) fail("out of memory");
         while (r->ch != '"') {
             if (r->ch == '\\') advance(r);
-            if (r->ch == EOF || r->ch == 0) {
+            if (r->ch == EOF) {
                 free(text);
                 read_error(r, "unterminated string");
             }
@@ -461,8 +469,7 @@ static inline Value read_form(Reader *r, unsigned depth) {
             advance(r);
         }
         advance(r);
-        text[size] = 0;
-        Value value = string(read_counted_string(text));
+        Value value = string(read_counted_string_bytes(text, size));
         free(text);
         value.source_line = start_line;
         return value;
@@ -506,9 +513,12 @@ static inline void print_value(Value v) {
     case SYM: print_symbol(v.as.symbol); break;
     case STR:
         putchar('"');
-        for (const unsigned char *p = (const unsigned char *)string_text(v.as.string); *p; ++p) {
-            if (*p == '"' || *p == '\\') putchar('\\');
-            putchar(*p);
+        { const unsigned char *text = (const unsigned char *)string_text(v.as.string);
+          size_t length = string_length(v.as.string);
+          for (size_t i = 0; i < length; ++i) {
+              if (text[i] == '"' || text[i] == '\\') putchar('\\');
+              putchar(text[i]);
+          }
         }
         putchar('"');
         break;
@@ -534,11 +544,12 @@ static inline void print_value(Value v) {
     }
 }
 
-static inline void c_string(const char *s) {
+static inline void c_string_bytes(const char *s, size_t length) {
     putchar('"');
-    for (; *s; ++s) printf("\\%03o", (unsigned char)*s);
+    for (size_t i = 0; i < length; ++i) printf("\\%03o", (unsigned char)s[i]);
     putchar('"');
 }
+static inline void c_string(const char *s) { c_string_bytes(s, strlen(s)); }
 static inline void c_integer(int64_t n) {
     if (n == INT64_MIN) fputs("INT64_MIN", stdout);
     else if (n < 0) printf("(-INT64_C(%" PRId64 "))", -n);
@@ -611,7 +622,7 @@ static inline int equal_values(Value left, Value right) {
     for (;;) {
         if (truth(prim_eql((Value[]){left, right}))) return 1;
         if (left.tag == STR && right.tag == STR)
-            return strcmp(string_text(left.as.string), string_text(right.as.string)) == 0;
+            return equal_strings(left.as.string, right.as.string);
         if ((left.tag != PAIR && left.tag != TYPED_LIST) ||
             (right.tag != PAIR && right.tag != TYPED_LIST)) return 0;
         if (!equal_values(prim_car(&left), prim_car(&right))) return 0;
@@ -646,7 +657,7 @@ static inline Value prim_symbolp(const Value *a) { return boolean(a[0].tag == SY
 static inline Value prim_stringp(const Value *a) { return boolean(a[0].tag == STR); }
 static inline Value prim_string_eq(const Value *a) {
     if (a[0].tag != STR || a[1].tag != STR) fail("string= expects strings");
-    return boolean(strcmp(string_text(a[0].as.string), string_text(a[1].as.string)) == 0);
+    return boolean(equal_strings(a[0].as.string, a[1].as.string));
 }
 static inline Value prim_integerp(const Value *a) { return boolean(a[0].tag == INT); }
 static inline Value prim_end(const Value *a) { return boolean(a[0].tag == END); }
@@ -677,7 +688,7 @@ static inline Value prim_emit(const Value *a) {
     return nil();
 }
 static inline Value prim_cstr(const Value *a) {
-    if (a[0].tag == STR) c_string(string_text(a[0].as.string));
+    if (a[0].tag == STR) c_string_bytes(string_text(a[0].as.string), string_length(a[0].as.string));
     else if (a[0].tag == SYM) c_string(a[0].as.symbol);
     else fail("emit-c-string expects a symbol or string");
     return nil();
@@ -750,10 +761,12 @@ static inline Value prim_emit_llvm_string(const Value *args) {
     const char *data = value.tag == STR ? string_text(value.as.string) :
                        value.tag == SYM ? value.as.symbol : NULL;
     if (!data) fail("expected a string or symbol in LLVM constant");
-    printf("[%zu x i8] c\"", strlen(data) + 1);
-    for (const unsigned char *p = (const unsigned char *)data; *p; ++p)
-        printf("\\%02X", (unsigned)*p);
+    size_t length = value.tag == STR ? string_length(value.as.string) : strlen(data);
+    if (value.tag == STR) printf("{ i64, [%zu x i8] } { i64 %zu, ", length + 1, length);
+    printf("[%zu x i8] c\"", length + 1);
+    for (size_t i = 0; i < length; ++i) printf("\\%02X", (unsigned char)data[i]);
     fputs("\\00\"", stdout);
+    if (value.tag == STR) fputs(" }", stdout);
     return nil();
 }
 
@@ -829,6 +842,13 @@ static inline Value prim_error(const Value *a) {
     fail(message);
 }
 
+static Value prim_length(const Value *args);
+static Value prim_string_byte(const Value *args);
+static Value prim_string_subseq(const Value *args);
+static Value prim_string_subseq_from(const Value *args);
+static Value prim_join_strings(const Value *args);
+static Value prim_integer_to_string(const Value *args);
+
 static inline Value builtin(const char *name);
 static inline Value lookup_builtin(const char *name);
 #include "macro_runtime.h"
@@ -871,6 +891,12 @@ static inline Value lookup_builtin(const char *name);
 
 #define NORN_PRIMITIVES(X) \
  NORN_PRIMITIVES_PRIMARY(X) \
+ X("length", length, 1, ANY, ANY, INT) \
+ X("string-byte", string_byte, 2, STR, INT, INT) \
+ X("%string-subseq", string_subseq, 3, STR, INT, STR) \
+ X("%string-subseq-from", string_subseq_from, 2, STR, INT, STR) \
+ X("join-strings", join_strings, 1, LIST, ANY, STR) \
+ X("integer-to-string", integer_to_string, 1, INT, ANY, STR) \
  X("truncate", div, 2, INT, INT, INT) X("eq", eql, 2, ANY, ANY, BOOL)
 
 static inline Value lookup_builtin(const char *name) {
