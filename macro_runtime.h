@@ -26,10 +26,12 @@ struct EvalDefinition {
 };
 struct MacroContext {
     EvalDefinition *macros, *functions, *variables;
+    EvalDefinition *library_functions;
     EvalBinding *enclosing_env;
     size_t expansions, depth;
     unsigned long serial;
     int compiling;
+    int expanding_library;
     int iteration_depth, restart_iteration;
 };
 struct EvalFunction {
@@ -53,7 +55,8 @@ static inline void set_definition_value(EvalDefinition *definition, Value value)
 
 static inline void destroy_macro_context(MacroContext *context) {
     if (!context) return;
-    EvalDefinition *tables[] = {context->macros, context->functions, context->variables};
+    EvalDefinition *tables[] = {context->macros, context->functions, context->variables,
+                                context->library_functions};
     for (size_t i = 0; i < sizeof(tables) / sizeof(*tables); ++i) {
         for (EvalDefinition *definition = tables[i]; definition;) {
             EvalDefinition *next = definition->next;
@@ -270,6 +273,9 @@ static inline Value eval_apply(Value function, Value args) {
         macro_fail(nil(), "wrong number of arguments during macro evaluation", "check the primitive's arity");
     return apply(function, count, argv);
 }
+#ifndef NORN_ARCHIVED_MACROS
+static EvalDefinition *eval_library_function(Value name, MacroContext *context);
+#endif
 static inline Value eval_function(Value name, EvalBinding *env, MacroContext *context) {
     if (starts(name, "lambda")) return eval_closure(rest(name), env, context);
     if (name.tag != SYM)
@@ -277,9 +283,12 @@ static inline Value eval_function(Value name, EvalBinding *env, MacroContext *co
     EvalDefinition *definition = find_definition(context->functions, name.as.symbol);
     if (!definition) {
         Value primitive = lookup_builtin(name.as.symbol);
-        if (primitive.tag == UNSET)
+        if (primitive.tag != UNSET) return primitive;
+#ifndef NORN_ARCHIVED_MACROS
+        definition = eval_library_function(name, context);
+#endif
+        if (!definition)
             macro_fail(name, "undefined macro helper function", "define the helper before expanding the macro");
-        return primitive;
     }
     if (definition->value.tag == UNSET)
         set_definition_value(definition, eval_closure(rest(rest(definition->form)), NULL, context));
@@ -406,6 +415,21 @@ static Value eval_step(Value form, EvalBinding *env, MacroContext *context) {
     if (expanded.tag == PAIR) expanded = expand_numeric_call(expanded, context);
     if (expanded.tag != PAIR) return eval_form(expanded, env, context);
     Value op = first(expanded), args = rest(expanded);
+#ifndef NORN_ARCHIVED_MACROS
+    if (word(op, "%list-many"))
+        return eval_form(first(rest(rest(rest(args)))), env, context);
+    if (word(op, "%parallel-empty")) return nil();
+    if (word(op, "%parallel-store")) return eval_form(first(args), env, context);
+    if (word(op, "%list-function") || word(op, "specialize"))
+        return eval_function(first(args), env, context);
+    if (word(op, "%list-view-as") || word(op, "%list-store-as") || word(op, "the"))
+        return eval_form(first(rest(args)), env, context);
+    if (word(op, "%list-if-same")) return eval_form(first(rest(rest(args))), env, context);
+    if (word(op, "%list-call")) {
+        op = first(args);
+        args = rest(args);
+    }
+#endif
     if (word(op, "quote")) return only_operand(expanded);
     if (word(op, "declare")) return nil();
     if (word(op, "quasiquote")) return eval_form(quasiquote(only_operand(expanded), 1), env, context);
@@ -511,6 +535,17 @@ static Value macroexpand_in(Value form, MacroContext *context) {
     }
     return form;
 }
+static int core_list_function(Value name) {
+    static const char *const names[] = {
+        "first", "second", "third", "rest", "nth", "nthcdr", "last", "reverse",
+        "append", "mapcar", "mapc", "reduce", "find", "position", "member",
+        "assoc", "remove", "remove-if", "remove-if-not", "remove-duplicates",
+        "every", "some", "count-if", "sort"
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
+        if (word(name, names[i])) return 1;
+    return 0;
+}
 static Value expand_form(Value form, MacroContext *context, unsigned depth);
 static inline Value expand_sequence(Value forms, MacroContext *context, unsigned depth) {
     Value result = nil();
@@ -525,7 +560,8 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
     if (depth > 1024)
         macro_fail(form, "expanded code is too deeply nested", "simplify the form produced by the macro");
     if (form.tag != PAIR) return form;
-    form = macroexpand_in(form, context);
+    if (!(context->expanding_library && core_list_function(first(form))))
+        form = macroexpand_in(form, context);
     if (form.tag == PAIR) form = at_line(expand_numeric_call(form, context), form_line(form));
     if (form.tag != PAIR) return form;
     Value op = first(form), args = rest(form);
@@ -548,16 +584,42 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
         return at_line(cons(op, cons(subject, arms)), line);
     }
 #ifndef NORN_ARCHIVED_MACROS
-    if (word(op, "append") && !find_definition(context->functions, "append")) {
-        Value boxed = nil();
-        Value *tail = &boxed;
-        for (; args.tag == PAIR; args = rest(args)) {
-            Value item = expand_form(first(args), context, depth + 1);
-            *tail = cons(list2(symbol("to-sexp"), item), nil());
-            tail = &tail->as.pair->rest;
-        }
-        return at_line(cons(op, boxed), line);
+    if (word(op, "%list-many")) {
+        Value callback = rest(args);
+        Value inputs = rest(callback);
+        Value loop = first(rest(inputs));
+#ifdef NORN_SEED_READER
+        return expand_form(loop, context, depth + 1);
+#else
+        return at_line(cons(op, cons(first(args),
+                       list3(expand_form(first(callback), context, depth + 1),
+                             expand_sequence(first(inputs), context, depth + 1),
+                             expand_form(loop, context, depth + 1)))), line);
+#endif
     }
+    if (word(op, "%list-call") || (!context->expanding_library && core_list_function(op) &&
+                                  !find_definition(context->functions, op.as.symbol))) {
+        Value name = word(op, "%list-call") ? first(args) : op;
+        Value values = expand_sequence(word(op, "%list-call") ? rest(args) : args, context, depth + 1);
+#ifdef NORN_SEED_READER
+        return at_line(cons(name, values), line);
+#else
+        return at_line(cons(symbol("%list-call"), cons(name, values)), line);
+#endif
+    }
+#ifdef NORN_SEED_READER
+    if (word(op, "%parallel-empty")) return nil();
+    if (word(op, "%parallel-store")) return expand_form(first(args), context, depth + 1);
+    if (context->expanding_library) {
+        if (word(op, "funcall") && starts(first(args), "specialize"))
+            return at_line(cons(first(rest(first(args))),
+                                expand_sequence(rest(args), context, depth + 1)), line);
+        if (word(op, "%list-view-as") || word(op, "%list-store-as") || word(op, "the"))
+            return expand_form(first(rest(args)), context, depth + 1);
+        if (word(op, "%list-if-same"))
+            return expand_form(first(rest(rest(args))), context, depth + 1);
+    }
+#endif
 #endif
     if (word(op, "quasiquote"))
         return expand_form(at_line(quasiquote(only_operand(form), 1), line), context, depth + 1);
@@ -568,6 +630,11 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
                        expand_sequence(rest(args), context, depth + 1))), line);
     if (word(op, "function")) {
         Value target = only_operand(form);
+#if !defined(NORN_ARCHIVED_MACROS) && !defined(NORN_SEED_READER)
+        if (!context->expanding_library && core_list_function(target) &&
+            !find_definition(context->functions, target.as.symbol))
+            return at_line(list2(symbol("%list-function"), target), line);
+#endif
         if (!starts(target, "lambda")) return form;
         return at_line(list2(op, expand_form(target, context, depth + 1)), line);
     }
@@ -638,14 +705,26 @@ static Value read_core_library(void) {
 }
 
 static void request_library_functions(Value form, Value library, Value *requested,
-                                      MacroContext *context) {
+                                      MacroContext *context, int bundled) {
     if (form.tag != PAIR || starts(form, "quote") || starts(form, "declaim") ||
         starts(form, "declare")) return;
     Value op = first(form);
     Value args = rest(form);
-    Value name = word(op, "function") || word(op, "specialize") ? first(args) : op;
-    if (word(op, "length")) name = symbol("%list-length");
-    if (name.tag == SYM && !find_definition(context->functions, name.as.symbol)) {
+    if (word(op, "%union-dispatch") && args.tag == PAIR) {
+        request_library_functions(first(args), library, requested, context, bundled);
+        for (Value arms = rest(args); arms.tag == PAIR; arms = rest(arms)) {
+            Value arm = first(arms);
+            if (arm.tag == PAIR && rest(arm).tag == PAIR)
+                for (Value body = rest(rest(arm)); body.tag == PAIR; body = rest(body))
+                    request_library_functions(first(body), library, requested, context, bundled);
+        }
+        return;
+    }
+    Value name = word(op, "function") || word(op, "specialize") || word(op, "%list-call") ||
+                 word(op, "%list-function")
+        ? first(args) : op;
+    if (name.tag == SYM && (name.as.symbol[0] == '%' ? bundled :
+                           !find_definition(context->functions, name.as.symbol))) {
         for (Value cursor = library; cursor.tag == PAIR; cursor = rest(cursor)) {
             Value entry = first(cursor);
             if (!word(first(entry), name.as.symbol)) continue;
@@ -655,29 +734,57 @@ static void request_library_functions(Value form, Value library, Value *requeste
             if (seen.tag == NIL) {
                 *requested = cons(entry, *requested);
                 Value definition = first(rest(rest(entry)));
-                request_library_functions(definition, library, requested, context);
+                request_library_functions(definition, library, requested, context, 1);
             }
             break;
         }
     }
     if (word(op, "defun")) args = rest(rest(args));
     else if (word(op, "lambda")) args = rest(args);
-    else if (op.tag == PAIR) request_library_functions(op, library, requested, context);
+    else if (op.tag == PAIR) request_library_functions(op, library, requested, context, bundled);
     for (; args.tag == PAIR; args = rest(args))
-        request_library_functions(first(args), library, requested, context);
+        request_library_functions(first(args), library, requested, context, bundled);
+}
+
+static Value private_library_names(Value form, Value library) {
+    if (form.tag == PAIR && !starts(form, "quote"))
+        return cons(private_library_names(first(form), library), private_library_names(rest(form), library));
+    if (form.tag == SYM && form.as.symbol[0] == '%') {
+        for (; library.tag == PAIR; library = rest(library)) {
+            if (word(first(first(library)), form.as.symbol)) {
+                Value parts[] = {symbol("\001L"), form};
+                return prim_join_names(parts);
+            }
+        }
+    }
+    return form;
+}
+
+static EvalDefinition *eval_library_function(Value name, MacroContext *context) {
+    if (!context->library_functions && core_list_function(name)) {
+        Value library = read_core_library();
+        for (Value entries = library; entries.tag == PAIR; entries = rest(entries)) {
+            Value form = private_library_names(first(rest(rest(first(entries)))), library);
+            define_eval(&context->library_functions, form);
+        }
+    }
+    return find_definition(context->library_functions, name.as.symbol);
 }
 
 static Value include_core_library(Value program, MacroContext *context) {
     Value library = read_core_library();
     Value requested = nil();
     for (Value forms = program; forms.tag == PAIR; forms = rest(forms))
-        request_library_functions(first(forms), library, &requested, context);
+        request_library_functions(first(forms), library, &requested, context, 0);
 
+    context->expanding_library = 1;
     for (; requested.tag == PAIR; requested = rest(requested)) {
         Value entry = first(requested);
         Value definition = first(rest(rest(entry)));
-        program = cons(first(rest(entry)), cons(expand_form(definition, context, 0), program));
+        program = cons(private_library_names(first(rest(entry)), library),
+                  cons(expand_form(private_library_names(definition, library), context, 0), program));
     }
+    context->expanding_library = 0;
     return program;
 }
 #endif

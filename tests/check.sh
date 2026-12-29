@@ -94,6 +94,48 @@ link_program "$tmp/everyday-lists.o" "$tmp/everyday-lists"
 (ulimit -s 256; python3 tests/everyday-lists.py "$tmp/everyday-lists")
 (ulimit -s 256; python3 tests/everyday-lists.py "$tmp/everyday-lists" --large)
 
+./nornc tests/generic-lists.norn > "$tmp/generic-lists.ll"
+grep -F 'private constant { i64, ptr, i64 }' "$tmp/generic-lists.ll" >/dev/null
+if grep -F 'call ptr @nr_checked_list' "$tmp/generic-lists.ll" >/dev/null; then
+    echo 'generic list fixture copied a spine through checked-list' >&2
+    exit 1
+fi
+./nornc tests/generic-lists.norn -o "$tmp/generic-lists.o"
+link_program "$tmp/generic-lists.o" "$tmp/generic-lists"
+cat > "$tmp/expected" <<'OUT'
+(2 3)
+3
+(1 2 3)
+(2 4 6)
+4
+(9223372036854775807 -9223372036854775808)
+(1 "two")
+(("a") nil ("b" "c"))
+(1 2)
+(t t t)
+(1 2 2 2 1 t)
+(1 2 1)
+(1 2 1)
+(2 20)
+((3 2) (2) (3 1 1) (3 2 1))
+(nil 3 24)
+(1 2 1 3)
+9
+(1 2)
+(2 5)
+(1 2)
+t
+t
+(1 2)
+OUT
+"$tmp/generic-lists" > "$tmp/actual"
+cmp "$tmp/expected" "$tmp/actual"
+
+reject 'specialize expects a declared generic function' <<'NORN'
+(reverse '(1 2))
+(specialize %reverse-onto (fixnum))
+NORN
+
 ./nornc - -o "$tmp/archived-append" <<'NORN'
 (defun old-style-append (left right) (append left right))
 (prin1 (old-style-append '(one two) '(three)))

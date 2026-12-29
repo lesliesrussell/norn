@@ -1081,6 +1081,10 @@ Value *nr_box_list(struct Pair *list) {
 }
 int nr_is_integer(Value *value) { return sexp_value(value).tag == INT; }
 int nr_is_string(Value *value) { return sexp_value(value).tag == STR; }
+int nr_is_symbol(Value *value) {
+    enum Tag tag = sexp_value(value).tag;
+    return tag == SYM || tag == NIL;
+}
 int nr_is_pair(Value *value) { return prim_consp((Value[]){sexp_value(value)}).tag != NIL; }
 int nr_equal_deep_sexp(Value *left, Value *right) {
     return equal_values(sexp_value(left), sexp_value(right));
@@ -1299,11 +1303,13 @@ struct WordPair *nr_checked_list(Value *value, uint64_t element_type) {
 }
 void nr_word_list_retain(struct WordPair *list) {
     if (!list) return;
-    if (list->metadata > UINT64_MAX - WORD_REFERENCE) fail("list reference count overflow");
+    /* The top metadata block marks immutable, uncounted literal cells. */
+    if (list->metadata > UINT64_MAX - WORD_REFERENCE) return;
+    if (list->metadata > INT64_MAX - WORD_REFERENCE) fail("list reference count overflow");
     list->metadata += WORD_REFERENCE;
 }
 static void queue_dead_list(struct WordPair **pending, struct WordPair *list) {
-    if (!list) return;
+    if (!list || list->metadata > UINT64_MAX - WORD_REFERENCE) return;
     list->metadata -= WORD_REFERENCE;
     if (list->metadata >= WORD_REFERENCE) return;
     /* A dead cell needs only its destructor kind and its work-list link. */
@@ -1348,6 +1354,7 @@ uint64_t nr_word_car(struct WordPair *list) {
 struct WordPair *nr_take_word_cdr(struct WordPair *list) {
     if (!list) return NULL;
     struct WordPair *tail = list->tail;
+    if (list->metadata > UINT64_MAX - WORD_REFERENCE) return tail;
     if (list->metadata < 2 * WORD_REFERENCE) {
         unsigned kind = list->metadata & WORD_KIND_MASK;
         if (kind >= 4) nr_word_list_release((struct WordPair *)(uintptr_t)list->head);

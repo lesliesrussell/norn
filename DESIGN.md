@@ -70,6 +70,24 @@ descriptors are immutable program constants. Symbols are interned until
 process exit. Macro expansion owns its temporary construction references
 until it transfers the result.
 
+The native compiler uses the expected type to choose the representation
+of quoted lists. A quote with no expected type uses a typed spine when
+its elements share a supported type and a mixed spine otherwise. Each
+representation is emitted as an immutable constant. Typed constant
+cells use a reserved metadata value that retains, releases, and tail
+transfers recognize without writing to the cell. Macro evaluation
+continues to use mixed syntax values.
+
+The everyday list library specializes one definition per operation.
+Specialization resolves the element type and its corresponding spine
+representation together. This permits a typed traversal and a mixed
+traversal to use the same body, including when sorting lists of runs or
+appending lists of lists. Callback types come from the inputs and any
+declared signature. The result of a mapping determines its element
+type, and suffix operations keep the original spine. Only requested
+instances are lowered. Private dependencies use reserved symbol names
+that source code cannot spell.
+
 The callee owns every argument and releases it. A caller forwards its own
 reference at last use. It retains a value before passing it if it still
 needs an independent reference. Before a tail call the caller releases

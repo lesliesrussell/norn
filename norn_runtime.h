@@ -747,8 +747,8 @@ static inline Value prim_join_names(const Value *args) {
 /* IR fragments hold existing symbols and fixnums. Emit them without
    constructing intermediate strings or calling back into Norn per item. */
 static inline Value prim_emit_ir_fragments(const Value *args) {
-    for (Value parts = args[0]; parts.tag != NIL; parts = rest(parts)) {
-        Value part = first(parts);
+    for (Value parts = args[0]; parts.tag != NIL; parts = prim_cdr(&parts)) {
+        Value part = prim_car(&parts);
         if (part.tag == INT) printf("%" PRId64, part.as.integer);
         else if (part.tag == SYM) fputs(part.as.symbol, stdout);
         else fail("expected an integer or symbol in an IR fragment");

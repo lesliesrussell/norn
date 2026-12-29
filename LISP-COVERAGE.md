@@ -10,7 +10,7 @@ Norn sources of record include [compiler forms, signatures and lowering](bootstr
 
 | Form or syntax | One-line Norn example | Coverage and Common Lisp difference |
 |---|---|---|
-| `quote`, apostrophe | `'(a 2)` | Present for Norn data. Quoting does not enable dotted, circular, or other unsupported literal representations. |
+| `quote`, apostrophe | `'(a 2)` | Present for Norn data. The expected type determines a list constant's representation. Without one, homogeneous supported elements give a typed list and other data uses a mixed list. Macro quotes remain mixed syntax. Dotted and circular literals are unsupported. |
 | `if` | `(if (null xs) 0 1)` | Present, including omitted else yielding `nil`. Only `nil` is false. |
 | `progn` | `(progn (prin1 1) 2)` | Present for sequencing and a single result. The expander also flattens top-level `progn`. |
 | `let*` | `(let* ((x 1) (y (+ x 1))) y)` | Partly working as Common Lisp. Sequential lexical bindings and omitted initializers are supported. No special binding and owned initializers may transfer ownership. |
@@ -107,7 +107,7 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `second` | `(second '(1 2))` | Present for proper lists or `nil`. |
 | `third` | `(third '(1 2 3))` | Present for proper lists or `nil`. |
 | `rest` | `(rest '(1 2))` | Present for proper lists or `nil`. Shares the tail. |
-| `nth` | `(nth 1 '(a b))` | Present for nonnegative fixnum indices. Out-of-range access returns `nil`. |
+| `nth` | `(nth 1 '(a b))` | Partly working for nonnegative fixnum indices. An out-of-range mixed access returns `nil`. A typed access reports an empty typed list. |
 | `nthcdr` | `(nthcdr 1 '(a b))` | Present for nonnegative fixnum indices. Shares the suffix. |
 | `last` | `(last '(a b c) 2)` | Present for proper lists and an optional nonnegative fixnum count, default one. |
 | `reverse` | `(reverse '(a b c))` | Partly working. Returns a fresh reversed list. Arrays and strings are outside its domain. |
@@ -175,11 +175,11 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `specialize` | `(specialize map-words (fixnum fixnum))` | Present, Norn form. Instantiates a `forall` declaration with concrete types at compile time. |
 | `clone` | `(clone '(a (b)))` | Present, Norn primitive. Copies mixed pair trees. Other values can be returned unchanged. No universal deep-copy contract. |
 
-List operations accept heterogeneous mixed lists and mixed views of typed lists. Among the everyday list operations, `length` has a typed traversal. `first`, `second`, `third`, `rest`, `nth`, `nthcdr`, `last`, `reverse`, `append`, `mapcar`, `mapc`, `reduce`, `find`, `position`, `member`, `assoc`, `remove`, `remove-if`, `remove-if-not`, `remove-duplicates`, `every`, `some`, `count-if`, and `sort` use the mixed-list interface. A mixed view can share a typed spine, and `checked-list` produces a concrete typed result when needed. List callbacks normally take mixed `sexp` arguments, one per list, and may return any shareable value. Direct references to the supported integer operators and predicates get checked adapters. First-class calls use the declared signatures. Extra lists and keyword parsing apply to direct calls.
+List operations specialize for concrete element types and continue to accept mixed lists. Suffixes, filters, concatenation of lists with a common element type, and sorting preserve that type. `mapcar` uses the callback result type when it can store it in a typed list. Callbacks may declare concrete parameters, and ordinary lambdas can infer their parameter types from the inputs. Direct references to primitive operators get adapters where needed. Operations such as `find`, `position`, and `some` use mixed results when they can return either a value or `nil`. When a typed accessor promises an element, accessing an absent element reports an empty typed list. Mixed accessors retain the `nil` result.
 
 Direct arithmetic and comparison calls evaluate every operand once, left to right, before combining values. Two-operand calls use the original binary lowering.
 
-Evidence: [randomized and million-element list fixtures](tests/everyday-lists.py), [list algorithms](core-library.norn), [operator tests](tests/operators.norn), [native signatures](bootstrap.norn), [primitive definitions](norn_runtime.h), [ownership and arrays](tests/owned-arrays.norn), [rest calls](tests/rest-parameters.norn), [shared tails](tests/shared-list-random.norn), [typed-reader tests](tests/typed-reader.py), [specialization](tests/specialization.norn).
+Evidence: [generic lists and contextual literals](tests/generic-lists.norn), [randomized and million-element list fixtures](tests/everyday-lists.py), [list algorithms](core-library.norn), [operator tests](tests/operators.norn), [native signatures](bootstrap.norn), [primitive definitions](norn_runtime.h), [ownership and arrays](tests/owned-arrays.norn), [rest calls](tests/rest-parameters.norn), [shared tails](tests/shared-list-random.norn), [typed-reader tests](tests/typed-reader.py), [specialization](tests/specialization.norn).
 
 ## Types and generated operations
 
