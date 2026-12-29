@@ -7,8 +7,10 @@ static _Noreturn void norn_exit(int status);
 extern void norn_entry(Env *);
 
 #ifdef NORN_COMPILER_DRIVER
+#include <mach-o/dyld.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -1946,22 +1948,7 @@ NORN_PRIMITIVES_PRIMARY(PRIMITIVE_ABI)
 
 #ifndef NORN_C_BOOTSTRAP
 #ifdef NORN_COMPILER_DRIVER
-static int compile_ir(const char *source, const char *output) {
-    const char *compiler = getenv("NORN_CC");
-    if (!compiler || !*compiler) compiler = "cc";
-    const char *arch = getenv("NORN_ARCH");
-    if (!arch || !*arch) {
-#if defined(__aarch64__)
-        arch = "arm64";
-#else
-        arch = "x86_64";
-#endif
-    }
-    if (strcmp(arch, "arm64") != 0 && strcmp(arch, "x86_64") != 0)
-        fail("NORN_ARCH must be arm64 or x86_64");
-    char *const args[] = {(char *)compiler, "-arch", (char *)arch, "-x", "ir",
-                          "-O3", "-Wno-override-module", "-c", (char *)source,
-                          "-o", (char *)output, NULL};
+static int run_compiler(const char *compiler, char *const args[]) {
     pid_t child;
     int error = posix_spawnp(&child, compiler, NULL, NULL, args, environ);
     if (error) {
@@ -1975,13 +1962,80 @@ static int compile_ir(const char *source, const char *output) {
     return !WIFEXITED(status) || WEXITSTATUS(status) != 0;
 }
 
+/* Resolve the runtime relative to the compiler, including invocations via PATH. */
+static char *runtime_path(void) {
+    const char *override = getenv("NORN_RUNTIME");
+    if (override && *override) {
+        char *resolved = realpath(override, NULL);
+        if (!resolved) perror(override);
+        return resolved;
+    }
+
+    uint32_t size = 0;
+    (void)_NSGetExecutablePath(NULL, &size);
+    if (!size) fail("could not locate nornc");
+    char *executable = malloc(size);
+    if (!executable) fail("out of memory");
+    if (_NSGetExecutablePath(executable, &size) != 0) fail("could not locate nornc");
+    char *resolved = realpath(executable, NULL);
+    free(executable);
+    if (!resolved) {
+        perror("nornc");
+        return NULL;
+    }
+    size_t directory = (size_t)(strrchr(resolved, '/') - resolved) + 1;
+    const char relative[] = "build/norn-runtime.o";
+    char *runtime = realloc(resolved, directory + sizeof(relative));
+    if (!runtime) fail("out of memory");
+    memcpy(runtime + directory, relative, sizeof(relative));
+    if (access(runtime, R_OK) != 0) {
+        fprintf(stderr, "norn: cannot read %s. Run just build next to nornc or set NORN_RUNTIME.\n", runtime);
+        free(runtime);
+        return NULL;
+    }
+    return runtime;
+}
+
+static int compile_ir(const char *source, const char *object, const char *executable) {
+    const char *compiler = getenv("NORN_CC");
+    if (!compiler || !*compiler) compiler = "cc";
+    const char *arch = getenv("NORN_ARCH");
+    if (!arch || !*arch) {
+#if defined(__aarch64__)
+        arch = "arm64";
+#else
+        arch = "x86_64";
+#endif
+    }
+    if (strcmp(arch, "arm64") != 0 && strcmp(arch, "x86_64") != 0)
+        fail("NORN_ARCH must be arm64 or x86_64");
+    char *runtime = executable ? runtime_path() : NULL;
+    if (executable && !runtime) return 1;
+
+    char *const compile[] = {(char *)compiler, "-arch", (char *)arch, "-x", "ir",
+                             "-O3", "-Wno-override-module", "-c", (char *)source,
+                             "-o", (char *)object, NULL};
+    fprintf(stderr, "nornc: compiling native object (%s)\n", arch);
+    int result = run_compiler(compiler, compile);
+    if (!result && executable) {
+        char *const link[] = {(char *)compiler, "-arch", (char *)arch, "-Wl,-dead_strip",
+                              (char *)object, runtime, "-o", (char *)executable, NULL};
+        fputs("nornc: linking executable\n", stderr);
+        result = run_compiler(compiler, link);
+    }
+    free(runtime);
+    return result;
+}
+
 static const char *ir_temp;
 static const char *object_temp;
+static const char *output_temp;
 static char *output_template;
 static void remove_temps(void) {
     if (ir_temp) unlink(ir_temp);
     if (object_temp) unlink(object_temp);
-    ir_temp = object_temp = NULL;
+    if (output_temp) unlink(output_temp);
+    ir_temp = object_temp = output_temp = NULL;
     free(output_template);
     output_template = NULL;
 }
@@ -1993,7 +2047,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc && !output) output = argv[++i];
         else if ((!strcmp(argv[i], "-") || argv[i][0] != '-') && !input) input = argv[i];
-        else fail("usage: program [input|-] [-o output.o]");
+        else fail("usage: nornc [input|-] [-o executable|object.o]");
     }
     if (input && strcmp(input, "-") != 0) {
         source_filename = input;
@@ -2009,6 +2063,8 @@ int main(int argc, char **argv) {
             return 0;
     }
 
+    struct timespec start;
+    int timed = clock_gettime(CLOCK_MONOTONIC, &start) == 0;
     static char ir[] = "/tmp/norn-ir-XXXXXX";
     size_t length = strlen(output);
     const char suffix[] = ".tmp.XXXXXX";
@@ -2026,16 +2082,35 @@ int main(int argc, char **argv) {
     if (dup2(fd, STDOUT_FILENO) < 0) { perror("dup2"); return 1; }
     if (fd != STDOUT_FILENO) close(fd);
 
+    fprintf(stderr, "nornc: checking and emitting LLVM IR (%s)\n", source_filename);
     norn_entry(NULL);
     if (fflush(stdout) == EOF) fail("IR write failed");
     fd = mkstemp(temporary);
     if (fd < 0) { perror(output); return 1; }
-    object_temp = temporary;
+    output_temp = temporary;
     close(fd);
-    int result = compile_ir(ir, temporary);
+    int object_only = length >= 2 && strcmp(output + length - 2, ".o") == 0;
+    static char object[] = "/tmp/norn-object-XXXXXX";
+    if (!object_only) {
+        fd = mkstemp(object);
+        if (fd < 0) { perror("mkstemp"); return 1; }
+        object_temp = object;
+        close(fd);
+    }
+    int result = compile_ir(ir, object_only ? temporary : object, object_only ? NULL : temporary);
     if (!result && rename(temporary, output) != 0) { perror(output); result = 1; }
     remove_temps();
     release_managed_storage();
+    if (!result) {
+        struct timespec end;
+        if (timed && clock_gettime(CLOCK_MONOTONIC, &end) == 0) {
+            double seconds = (double)(end.tv_sec - start.tv_sec)
+                           + (double)(end.tv_nsec - start.tv_nsec) / 1e9;
+            fprintf(stderr, "nornc: built %s in %.2f s\n", output, seconds);
+        } else {
+            fprintf(stderr, "nornc: built %s\n", output);
+        }
+    }
     return result;
 }
 #else

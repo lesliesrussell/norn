@@ -1,0 +1,77 @@
+; Input starts with the number of regions, followed by
+; (region signed-units unit-price-cents) records through end of input.
+(declaim
+  (ftype (function () fixnum) read-region-count report)
+  (ftype (function ((list-of fixnum) fixnum) boolean) valid-order-p)
+  (ftype (function ((mut (array-of fixnum)) fixnum (list-of fixnum)) fixnum) record-order)
+  (ftype (function ((array-of fixnum) fixnum) fixnum) print-report))
+
+(defun read-region-count ()
+  (let* ((value (read)))
+    (if (integerp value)
+        (if (< 0 value) value (error '|expected a positive region count|))
+        (error '|expected a region count before the order records|))))
+
+(defun valid-order-p (order regions)
+  (if (null order) nil
+      (let* ((rest (cdr order)) (region (car order)))
+        (if (null rest) nil
+            (let* ((price-field (cdr rest)))
+              (if (null price-field) nil
+                  (if (null (cdr price-field))
+                      (if (< region 0) nil
+                          (if (< region regions) (if (< (car price-field) 0) nil t) nil))
+                      nil)))))))
+
+; Columns are order count, sold units, returned units, sales cents,
+; and refund cents. The overall totals follow the region rows.
+(defun record-order ((mut totals) regions order)
+  (let* ((region (car order))
+         (units (car (cdr order)))
+         (price (car (cdr (cdr order))))
+         (returned (< units 0))
+         (quantity (if returned (- 0 units) units))
+         (money (* quantity price))
+         (units-column (if returned 2 1))
+         (money-column (if returned 4 3))
+         (base (* 5 region))
+         (overall (* 5 regions)))
+    (setf (aref totals base) (+ (aref totals base) 1))
+    (setf (aref totals overall) (+ (aref totals overall) 1))
+    (setf (aref totals (+ base units-column))
+          (+ (aref totals (+ base units-column)) quantity))
+    (setf (aref totals (+ overall units-column))
+          (+ (aref totals (+ overall units-column)) quantity))
+    (setf (aref totals (+ base money-column))
+          (+ (aref totals (+ base money-column)) money))
+    (setf (aref totals (+ overall money-column))
+          (+ (aref totals (+ overall money-column)) money))
+    0))
+
+(defun print-report (totals regions)
+  (emit '|region,orders,sold_units,returned_units,sales_cents,refund_cents,net_cents|)
+  (terpri)
+  (dotimes (region (+ regions 1) 0)
+    (if (= region regions) (emit '|total|) (prin1 region))
+    (let* ((base (* region 5)))
+      (dotimes (column 5)
+        (emit '|,|)
+        (prin1 (aref totals (+ base column))))
+      (emit '|,|)
+      (prin1 (- (aref totals (+ base 3)) (aref totals (+ base 4))))
+      (terpri))))
+
+(defun report ()
+  (let* ((regions (read-region-count))
+         (totals (make-array (* 5 (+ regions 1)) :element-type 'fixnum))
+         (value (read)))
+    (loop while (null (end-of-input-p value)) do
+      (let* ((order (checked-list (list-of fixnum) value)))
+        (unless (valid-order-p order regions)
+          (error '|expected (region signed-units nonnegative-unit-price-cents) with a known region|))
+        (record-order (mut totals) regions order))
+      (setq value (read)))
+    (let* ((result (print-report totals regions)))
+      result)))
+
+(report)

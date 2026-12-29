@@ -44,6 +44,16 @@ link_program "$tmp/stage3-smoke.o" "$tmp/stage3-smoke"
 printf '%s\n' '(42 t (norn (works) -7) 21)' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
+# Exercise the one-command link through PATH and from outside the checkout.
+(cd "$tmp" && PATH="$root:$PATH" nornc "$root/examples/smoke.norn" -o "./smoke program") > "$tmp/compiler-stdout" 2> "$tmp/compiler-progress"
+test ! -s "$tmp/compiler-stdout"
+grep -F 'nornc: checking and emitting LLVM IR' "$tmp/compiler-progress" >/dev/null
+grep -F 'nornc: compiling native object' "$tmp/compiler-progress" >/dev/null
+grep -F 'nornc: linking executable' "$tmp/compiler-progress" >/dev/null
+grep -F 'nornc: built ./smoke program' "$tmp/compiler-progress" >/dev/null
+"$tmp/smoke program" > "$tmp/actual"
+cmp "$tmp/expected" "$tmp/actual"
+
 # Exercise constants, closures, and calls with more arguments than registers.
 # Compile the public LLVM IR output independently.
 cat > "$tmp/native-ir.norn" <<'NORN'

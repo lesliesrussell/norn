@@ -1,23 +1,22 @@
 # Norn
 
 Norn is a self-hosting compiler for a small Common Lisp-style language.
-The backend emits LLVM IR. On macOS, `-o` invokes Clang at `-O3` to
-produce a linkable Mach-O object for arm64 or x86-64.
+Run `just` to list recipes. On macOS, build the compiler and then compile and link a program in one command:
 
 ```sh
-make
-./nornc examples/smoke.norn -o /tmp/smoke.o
-cc -Wl,-dead_strip /tmp/smoke.o build/norn-runtime.o -o /tmp/norn-smoke
-/tmp/norn-smoke
-make check
+just build
+./nornc examples/smoke.norn -o /tmp/smoke
+/tmp/smoke
 ```
 
-Omit the input filename or pass `-` to read standard input. Omit `-o` to
-write LLVM IR to standard output. Set `NORN_CC` to choose the Clang driver
-and `NORN_ARCH` to choose the object architecture. The default is the
-compiler executable's architecture. When linking a cross-compiled object,
-build the runtime for the same target. Use a clean build directory when
-changing `NORN_ARCH` for the compiler build itself.
+An output ending in `.o` produces a Mach-O object for separate linking.
+Omit `-o` to print LLVM IR. Omit the input filename or use `-` to read
+standard input. `NORN_CC` selects the Clang driver, and `NORN_ARCH`
+selects arm64 or x86-64. Executable output uses `build/norn-runtime.o`
+relative to the compiler by default. Set `NORN_RUNTIME` to use a different
+runtime object, including one built for a cross-compilation target.
+
+For larger programs with sample inputs, see the [data-processing examples](examples/README.md).
 
 ## Common Lisp-style subset
 
@@ -73,7 +72,7 @@ Generic declarations can use `(forall (a b) (function (...) ...))` in an
 word-lowered code. See the [specialized map test](tests/specialization.norn)
 for one definition instantiated for fixnums, strings, and nested lists.
 
-`make bench` runs the original native benchmark suite. The [Stage 3 audit](benchmarks/audit/README.md)
+`just bench` runs the original native benchmark suite. The [Stage 3 audit](benchmarks/audit/README.md)
 times the same kernels in-process and separates list construction from traversal.
 The [representation inventory](benchmarks/audit/representation.md) documents
 the word-lowered paths and which paths still use values with runtime tags.
@@ -134,12 +133,12 @@ native compiler. Stage 1 compiles the same source through LLVM at `-O3`
 for stage 2. The installed `nornc` is stage 2.
 
 ```sh
-make build/norn-stage2
+just build-stage2
 ./build/norn-stage2 bootstrap.norn -o /tmp/norn-stage3.o
 cmp build/norn-stage2.o /tmp/norn-stage3.o
 cc /tmp/norn-stage3.o build/norn-driver.o -o /tmp/norn-stage3
 ```
 
-`make check` verifies the byte-for-byte object fixed point and tests native
+`just check` verifies the byte-for-byte object fixed point and tests native
 arm64 and x86-64 objects, mixed-data checks, callback signatures, and
 constant-stack tail calls.

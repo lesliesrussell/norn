@@ -37,12 +37,14 @@ def run(args, **kwargs):
 
 def historical_compiler(cc, arch):
     arena_tree = BUILD / "original"
-    if not (arena_tree / "Makefile").exists():
+    if not (arena_tree / "bootstrap.norn").exists():
         archive = subprocess.check_output(["git", "archive", ARENA], cwd=ROOT)
         arena_tree.mkdir(exist_ok=True)
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:
             files.extractall(arena_tree, filter="data")
-    run(["make", "-C", arena_tree, "nornc", f"CC={cc}", f"NORN_ARCH={arch}"],
+    # Keep the historical link flags while reusing the current build recipes.
+    run(["just", "--justfile", ROOT / "justfile", "--working-directory", arena_tree,
+         f"CC={cc}", f"NORN_ARCH={arch}", "link_flags=", "_compiler"],
         stdout=subprocess.DEVNULL)
     return arena_tree / "nornc"
 

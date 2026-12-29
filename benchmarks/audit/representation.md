@@ -93,10 +93,10 @@ The older sexp lowering can still reach a word function through the centralized
 results implicitly. The macro interpreter also still has its tagged
 evaluation interface.
 
-`make check` includes the `apply-one` regression, dynamic signature
+`just check` includes the `apply-one` regression, dynamic signature
 rejection, and 100 million alternating indirect calls with a 256 KiB stack.
 It verifies the byte-for-byte native rebuild. The additional
-`make check-word-abi` gate audits concrete declarations across the compiler
+`just check-word-abi` gate audits concrete declarations across the compiler
 source. It fails on `checked-list`, whose declared list result still uses
 the sexp lowering. A `consp` test on a mixed value can succeed for a plain
 pair or a typed-list view, and the word emitter lacks a representation-safe

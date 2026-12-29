@@ -40,7 +40,7 @@ boundaries. The runner prints the full commands in the
 [before](before.txt) and [after](after.txt) logs. To reproduce from the repo:
 
 ```sh
-make
+just build
 python3 benchmarks/audit/run.py
 ```
 

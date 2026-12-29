@@ -59,8 +59,8 @@ commands, peak RSS, and binary sizes.
 
 ## Verification
 
-`make check` passes the word ABI audit, the closure and macro tests,
-both target rebuilds, and the tail-call suite. `make check-debug` rebuilds
+`just check` passes the word ABI audit, the closure and macro tests,
+both target rebuilds, and the tail-call suite. `just check-debug` rebuilds
 from the C seed in a clean directory with live-object counts enabled and
 AddressSanitizer and UndefinedBehaviorSanitizer on the C bootstrap and
 runtime. The arm64 and x86-64 compilers reproduce their own objects and

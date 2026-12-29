@@ -1,6 +1,6 @@
 # List-heavy compiler benchmark
 
-`make bench-arena-rebuild` builds the archived `8eb6b4f` compiler and
+`just bench-arena-rebuild` builds the archived `8eb6b4f` compiler and
 rebuilds its source with the current compiler. It uses the byte-for-byte
 input from the previous audit, with the already-recorded `out` fix from
 `ce870e4`. The runner verifies the input SHA-256 and compares the complete
@@ -23,7 +23,7 @@ and single-owner typed-list `cdr` in tail arguments are also present.
 
 ## Profile
 
-`make profile-arena-rebuild` instruments the rebuilt arena compiler's
+`just profile-arena-rebuild` instruments the rebuilt arena compiler's
 LLVM call sites and attributes runtime work to the Norn function that
 issued the call. It independently checks that the instrumented binary
 emits identical IR. The [counts and top 20 functions for each event](list-heavy-profile.txt)

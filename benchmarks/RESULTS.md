@@ -1,7 +1,7 @@
 # Native benchmark results
 
-Run `make bench STAGE="Stage N · description"` after the stage passes
-`make check` and the compiler rebuilds byte-for-byte. Keep workload sizes fixed
+Run `STAGE="Stage N · description" just bench` after the stage passes
+`just check` and the compiler rebuilds byte-for-byte. Keep workload sizes fixed
 across stages. The harness checks every result against an independent
 calculation before including the measurement.
 
