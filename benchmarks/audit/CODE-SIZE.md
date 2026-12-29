@@ -51,3 +51,14 @@ ownership-changing objects were executed.
   runtime construction scope. With identical IR and dead stripping the
   rebuilt compiler took 0.228 s against the arena's 0.168 s, or 1.36×.
   The preceding binary took 0.248 s in that run.
+
+* Code generation asks LLVM to prioritize size in mixed-data bodies
+  outside the small recursive functions. In a prototype this lowered
+  the object to 1,460,608 bytes at 1.40× the arena. Functions with
+  ordinary return arms can share the enclosing cleanup through a
+  join block. This keeps genuine tail calls in their original blocks.
+  Unifying the two branch emitters and adding that join brought the
+  candidate to 1,472,696 bytes at 1.38×. The join costs about 12 KB in
+  the compiler itself. It removes duplicated cleanup at eligible exits
+  in generated programs. Two broader cleanup outlining attempts
+  increased the compiler object and were dropped.
