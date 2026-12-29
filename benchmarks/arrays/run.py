@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Compare native arm64 Norn with plain and checked C at -O3."""
+import argparse
 import os
 from pathlib import Path
 import re
 import statistics
 import subprocess
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--float", action="store_true", help="compare binary64 sum and matrix multiplication")
+options = parser.parse_args()
+
 os.chdir(Path(__file__).resolve().parents[2])
-build = Path("build/array-benchmark")
+build = Path("build/float-array-benchmark" if options.float else "build/array-benchmark")
 build.mkdir(parents=True, exist_ok=True)
 cc = [os.environ.get("CC", "cc"), "-arch", "arm64", "-O3"]
 driver = "benchmarks/audit/driver.c"
@@ -22,16 +27,19 @@ cases = [
     ("sort", 192, sum(i * i for i in range(1, 193))),
     ("matrix", 24, 2 * 24**3),
 ]
+if options.float:
+    cases = [(name, size, result) for name, size, result in cases if name != "sort"]
 kernel_source = Path(source + ".norn").read_text()
 for name, size, expected in cases:
     # Request just the named function and read its generated entry from its closure.
     kernel = build / f"{name}.norn"
-    kernel.write_text(kernel_source + f"\n#'run-{name}\n")
+    entry = f"run-float-{name}" if options.float else f"run-{name}"
+    kernel.write_text(kernel_source + f"\n#'{entry}\n")
     ir = subprocess.check_output(["./nornc", kernel], text=True)
     entries = re.findall(r"^@norn_static_closure_\w+ = private constant .*?ptr @(norn_function_\d+)\b",
                          ir, re.MULTILINE)
     if len(entries) != 1:
-        raise RuntimeError(f"expected one generated entry for run-{name}, found {entries}")
+        raise RuntimeError(f"expected one generated entry for {entry}, found {entries}")
     function = entries[0]
     path = build / (name + ".ll")
     path.write_text(ir + f"""
@@ -50,6 +58,8 @@ define i64 @compute(i64 %input) {{
     subprocess.run([*cc, driver, compiled, obj, "-o", programs["norn"]], check=True)
     for label in ("plain", "checked"):
         flags = ["-DCHECKED"] if label == "checked" else []
+        if options.float:
+            flags.extend(["-DFLOAT_ELEMENTS", "-ffp-contract=off"])
         subprocess.run([*cc, f"-DARRAY_{name.upper()}", *flags, driver,
                         source + ".c", "-o", programs[label]], check=True)
     print(name, "executable bytes", {label: program.stat().st_size

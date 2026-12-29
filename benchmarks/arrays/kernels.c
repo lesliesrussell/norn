@@ -1,9 +1,15 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#ifdef FLOAT_ELEMENTS
+typedef double Element;
+#else
+typedef int64_t Element;
+#endif
+
 typedef struct {
     int64_t length;
-    int64_t *items;
+    Element *items;
 } Array;
 
 static inline int64_t add(int64_t a, int64_t b) {
@@ -36,16 +42,16 @@ static inline int64_t mul(int64_t a, int64_t b) {
 #endif
 }
 
-static inline int64_t *element(Array array, int64_t index) {
+static inline Element *element(Array array, int64_t index) {
 #ifdef CHECKED
     if ((uint64_t)index >= (uint64_t)array.length) abort();
 #endif
     return &array.items[index];
 }
 
-static Array make_array(int64_t length, int64_t initial) {
-    if (length < 0 || (uint64_t)length > SIZE_MAX / sizeof(int64_t)) abort();
-    int64_t *items = malloc((size_t)length * sizeof(*items));
+static Array make_array(int64_t length, Element initial) {
+    if (length < 0 || (uint64_t)length > SIZE_MAX / sizeof(Element)) abort();
+    Element *items = malloc((size_t)length * sizeof(*items));
     if (length && !items) abort();
     for (int64_t i = 0; i < length; i = add(i, 1)) items[i] = initial;
     return (Array){length, items};
@@ -60,10 +66,15 @@ static Array descending(int64_t n) {
 #endif
 
 #if defined(ARRAY_SUM) || defined(ARRAY_MATRIX)
-static int64_t sum_array(Array values) {
-    int64_t total = 0;
-    for (int64_t i = 0; i < values.length; i = add(i, 1))
+static Element sum_array(Array values) {
+    Element total = 0;
+    for (int64_t i = 0; i < values.length; i = add(i, 1)) {
+#ifdef FLOAT_ELEMENTS
+        total += *element(values, i);
+#else
         total = add(total, *element(values, i));
+#endif
+    }
     return total;
 }
 #endif
@@ -99,10 +110,16 @@ int64_t compute(int64_t n) {
     Array result = make_array(size, 0);
     for (int64_t row = 0; row < n; row = add(row, 1)) {
         for (int64_t column = 0; column < n; column = add(column, 1)) {
-            int64_t sum = 0;
-            for (int64_t k = 0; k < n; k = add(k, 1))
-                sum = add(sum, mul(*element(left, add(mul(row, n), k)),
-                                   *element(right, add(mul(k, n), column))));
+            Element sum = 0;
+            for (int64_t k = 0; k < n; k = add(k, 1)) {
+                Element x = *element(left, add(mul(row, n), k));
+                Element y = *element(right, add(mul(k, n), column));
+#ifdef FLOAT_ELEMENTS
+                sum += x * y;
+#else
+                sum = add(sum, mul(x, y));
+#endif
+            }
             *element(result, add(mul(row, n), column)) = sum;
         }
     }

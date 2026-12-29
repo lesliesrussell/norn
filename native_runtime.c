@@ -22,7 +22,7 @@ static void remove_temps(void);
    by exiting the process. Production gives malloc the payload size. */
 enum ManagedKind {
     MANAGED_INTEGER, MANAGED_STRING, MANAGED_MIXED_PAIR, MANAGED_TYPED_PAIR,
-    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_ARRAY, MANAGED_RECORD, MANAGED_SOURCE_NODE, MANAGED_FILE, MANAGED_KIND_COUNT
+    MANAGED_CELL, MANAGED_CLOSURE, MANAGED_MACRO_DATA, MANAGED_BOOTSTRAP, MANAGED_ARRAY, MANAGED_RECORD, MANAGED_SOURCE_NODE, MANAGED_FILE, MANAGED_FLOAT, MANAGED_KIND_COUNT
 };
 #ifdef NORN_RC_DEBUG
 static size_t live_objects[MANAGED_KIND_COUNT];
@@ -265,7 +265,7 @@ static struct Pair *new_interpreted_pair(void) {
     return pair;
 }
 
-enum { MIXED_CELL_KIND = WORD_KIND_MASK, DROP_MIXED_CELL = 6 };
+enum { MIXED_CELL_KIND = WORD_KIND_MASK, DROP_MIXED_CELL = 7 };
 
 static struct WordPair *compact_cell(struct Pair *pair) {
     return (struct WordPair *)((uintptr_t)pair & ~(uintptr_t)COMPACT_PAIR_BIT);
@@ -291,8 +291,39 @@ static void register_managed_cleanup(void) {
     registered = 1;
 }
 
+typedef struct {
+    Value view;
+    size_t references;
+} FloatBox;
+
+static Value *box_float(Value value) {
+    if (value.integer_owner) {
+        FloatBox *box = value.integer_owner;
+        if (box->references == SIZE_MAX) fail("float box reference count overflow");
+        ++box->references;
+        return &box->view;
+    }
+    register_managed_cleanup();
+    FloatBox *box = allocate_managed(sizeof(*box), MANAGED_FLOAT);
+    *box = (FloatBox){.view = value, .references = 1};
+    box->view.integer_owner = box;
+    return &box->view;
+}
+
+Value *nr_box_float(uint64_t word) { return box_float(floating(float_from_bits(word))); }
+uint64_t nr_float_math(int operation, uint64_t left, uint64_t right) {
+    return float_math((enum FloatMath)operation, float_from_bits(left), float_from_bits(right));
+}
+int64_t nr_integer_round_quotient(int operation, int64_t left, int64_t right) {
+    return round_quotient((enum FloatMath)operation, left, right);
+}
+
 static void release_integer_storage(void) {
 #ifdef NORN_RC_DEBUG
+    if (live_objects[MANAGED_FLOAT]) {
+        fprintf(stderr, "norn: %zu live float boxes at exit\n", live_objects[MANAGED_FLOAT]);
+        abort();
+    }
     if (live_integer_boxes) {
         fprintf(stderr, "norn: %zu live integer boxes at exit\n", live_integer_boxes);
         abort();
@@ -529,6 +560,18 @@ static Value prim_join_strings(const Value *args) {
     return string(build_string(join_strings(args[0])));
 }
 
+const NornString *nr_float_to_string(uint64_t word) {
+    char text[32];
+    format_float(float_from_bits(word), text);
+    return string_word(copy_string_bytes(text, strlen(text)));
+}
+static Value prim_float_to_string(const Value *args) {
+    if (args[0].tag != FLT) fail("expected a float");
+    char text[32];
+    format_float(args[0].as.floating, text);
+    return string(read_counted_string_bytes(text, strlen(text)));
+}
+
 static Value prim_integer_to_string(const Value *args) {
     return string(build_string(integer_string(number(args[0]))));
 }
@@ -624,6 +667,9 @@ static Value source_node_rest(struct Pair *pair) {
 
 static void retain_value(Value value) {
     switch (value.tag) {
+    case FLT:
+        if (value.integer_owner) (void)box_float(value);
+        break;
     case INT:
         if (value.integer_owner) nr_integer_box_retain(value.integer_owner);
         break;
@@ -651,6 +697,11 @@ static void retain_value(Value value) {
 
 static void release_value(Value value) {
     switch (value.tag) {
+    case FLT: {
+        FloatBox *box = value.integer_owner;
+        if (box && --box->references == 0) free_managed(box);
+        break;
+    }
     case INT:
         if (value.integer_owner) nr_integer_box_release(value.integer_owner);
         break;
@@ -842,6 +893,7 @@ static Value sexp_value(Value *word) {
 }
 
 static Value *box(Value value) {
+    if (value.tag == FLT) return box_float(value);
     if (value.tag == INT) {
         if (!value.integer_owner) return box_integer(value.as.integer);
         nr_integer_box_retain(value.integer_owner);
@@ -1080,6 +1132,12 @@ Value *nr_box_list(struct Pair *list) {
     return &list->as_sexp;
 }
 int nr_is_integer(Value *value) { return sexp_value(value).tag == INT; }
+int nr_is_float(Value *value) { return sexp_value(value).tag == FLT; }
+uint64_t nr_unbox_float(Value *value) {
+    Value decoded = sexp_value(value);
+    if (decoded.tag != FLT) fail("expected a float");
+    return float_bits(decoded.as.floating);
+}
 int nr_is_string(Value *value) { return sexp_value(value).tag == STR; }
 int nr_is_symbol(Value *value) {
     enum Tag tag = sexp_value(value).tag;
@@ -1201,12 +1259,14 @@ static Value read_compact_quote(const char *operator, Value operand) {
 static unsigned word_cell_kind(uint64_t element_type) {
     unsigned kind = 0;
     while (element_type % WORD_TYPE_BASE == WORD_LIST) {
-        kind += 4;
+        kind += 5;
         element_type /= WORD_TYPE_BASE;
     }
-    if (element_type < WORD_INT || element_type > WORD_STRING || kind + element_type - 1 >= MIXED_CELL_KIND)
-        fail("invalid typed list element type");
-    return kind + (unsigned)element_type - 1;
+    if (element_type == WORD_FLOAT) kind += 4;
+    else if (element_type >= WORD_INT && element_type <= WORD_STRING) kind += (unsigned)element_type - 1;
+    else fail("invalid typed list element type");
+    if (kind >= MIXED_CELL_KIND) fail("invalid typed list element type");
+    return kind;
 }
 
 struct WordPair *nr_word_cons(uint64_t head, struct WordPair *tail, uint64_t element_type) {
@@ -1248,6 +1308,11 @@ static int copy_checked_list(Value list, uint64_t type, struct WordPair **output
         uint64_t word;
         const char *expected;
         switch (type % WORD_TYPE_BASE) {
+        case WORD_FLOAT:
+            expected = "a float";
+            if (value.tag != FLT) goto wrong_element;
+            word = float_bits(value.as.floating);
+            break;
         case WORD_INT:
             expected = "a fixnum";
             if (value.tag != INT) goto wrong_element;
@@ -1314,7 +1379,7 @@ static void queue_dead_list(struct WordPair **pending, struct WordPair *list) {
     if (list->metadata >= WORD_REFERENCE) return;
     /* A dead cell needs only its destructor kind and its work-list link. */
     unsigned kind = list->metadata;
-    unsigned drop = kind == MIXED_CELL_KIND ? DROP_MIXED_CELL : (kind >= 4 ? WORD_LIST : kind + 1);
+    unsigned drop = kind == MIXED_CELL_KIND ? DROP_MIXED_CELL : (kind >= 5 ? WORD_LIST : (kind == 4 ? WORD_FLOAT : kind + 1));
     list->metadata = (uintptr_t)*pending | drop;
     *pending = list;
 }
@@ -1357,7 +1422,7 @@ struct WordPair *nr_take_word_cdr(struct WordPair *list) {
     if (list->metadata > UINT64_MAX - WORD_REFERENCE) return tail;
     if (list->metadata < 2 * WORD_REFERENCE) {
         unsigned kind = list->metadata & WORD_KIND_MASK;
-        if (kind >= 4) nr_word_list_release((struct WordPair *)(uintptr_t)list->head);
+        if (kind >= 5) nr_word_list_release((struct WordPair *)(uintptr_t)list->head);
         else if (kind + 1 == WORD_STRING) nr_release_string((const NornString *)(uintptr_t)list->head);
         recycle_word_cell(list);
     } else {
@@ -1573,6 +1638,7 @@ static void print_record(const NativeRecord *record) {
         putchar(' ');
         switch (field->kind) {
         case -1: print_value(integer((int64_t)word)); break;
+        case -4: print_value(floating(float_from_bits(word))); break;
         case -2: print_value(boolean(word != 0)); break;
         case -3: print_value(unpack_word(word, WORD_SYMBOL)); break;
         case 0: print_value(sexp_value((Value *)(uintptr_t)word)); break;
@@ -1605,6 +1671,17 @@ FileResult nr_parse_integer(const NornString *word, const char *signature) {
     RecordField field = {"text", 3, (uintptr_t)word};
     const char *variant = kind < 0 ? "integer-out-of-range" : "invalid-integer";
     NativeRecord *error = nr_record_new("parse-integer-error", variant, signature, 1, &field);
+    return (FileResult){1, (uintptr_t)error};
+}
+
+FileResult nr_parse_float(const NornString *word, const char *signature) {
+    double value;
+    if (token_float((const unsigned char *)string_text(word), string_length(word), &value)) {
+        nr_release_string(word);
+        return (FileResult){0, float_bits(value)};
+    }
+    RecordField field = {"text", 3, (uintptr_t)word};
+    NativeRecord *error = nr_record_new("parse-float-error", "invalid-float", signature, 1, &field);
     return (FileResult){1, (uintptr_t)error};
 }
 
@@ -1731,7 +1808,7 @@ static FileResult data_failure(NativeFile *file, size_t line, const char *reason
     return (FileResult){1, (uintptr_t)error};
 }
 
-enum DataOperation { READ_FIXNUM, READ_STRING, ENTER_LIST, LEAVE_LIST, DATA_END };
+enum DataOperation { READ_FIXNUM, READ_STRING, ENTER_LIST, LEAVE_LIST, DATA_END, READ_FLOAT };
 static int read_short_fixnum(Reader *reader, uint64_t *word) {
     if (!reader->offset || reader->offset > reader->size) return 0;
     const unsigned char *start = reader->buffer + reader->offset - 1;
@@ -1779,10 +1856,30 @@ FileResult nr_data_read(NativeFile *file, uint64_t operation, const char *signat
                 int64_t value;
                 int kind = token_integer(token.text, token.length, &value);
                 if (kind > 0) word = (uint64_t)value;
-                else if (!reader->io_error && kind == 0 && number_prefix(token.text, token.length))
-                    unsupported_number(file->path ? string_text(file->path) : "<stdin>",
-                                       line, token.text, token.length);
+                else if (!reader->io_error && kind == 0 && number_prefix(token.text, token.length)) {
+                    double ignored;
+                    if (!token_float(token.text, token.length, &ignored))
+                        unsupported_number(file->path ? string_text(file->path) : "<stdin>",
+                                           line, token.text, token.length);
+                    reason = "expected-fixnum";
+                }
                 else reason = kind < 0 ? "integer-out-of-range" : "expected-fixnum";
+            }
+            break;
+        case READ_FLOAT:
+            if (delimiter(ch)) reason = "expected-float";
+            else {
+                TokenSpan token = scan_buffered_atom(reader);
+                double value;
+                if (token_float(token.text, token.length, &value)) word = float_bits(value);
+                else {
+                    int64_t ignored;
+                    if (!reader->io_error && number_prefix(token.text, token.length) &&
+                        token_integer(token.text, token.length, &ignored) == 0)
+                        unsupported_number(file->path ? string_text(file->path) : "<stdin>",
+                                           line, token.text, token.length);
+                    reason = "expected-float";
+                }
             }
             break;
         case READ_STRING:
@@ -2024,6 +2121,7 @@ struct Pair *nr_expand_program_word(struct Pair *forms) {
     return list_view(value);
 }
 void nr_print_sexp(Value *value) { print_value(sexp_value(value)); }
+void nr_print_string(const NornString *word) { print_string(word); }
 uint64_t nr_print_word(uint64_t word, uint64_t type) {
     print_value(unpack_word(word, type));
     return word;
@@ -2289,6 +2387,7 @@ static Value *native_primitive(Primitive primitive, const Value *arguments) {
     }
 #define PRIMITIVE_ABI(text, id, count, a, b, result) PRIMITIVE_ABI_##count(id)
 NORN_PRIMITIVES_PRIMARY(PRIMITIVE_ABI)
+NORN_FLOAT_PRIMITIVES(PRIMITIVE_ABI)
 #undef PRIMITIVE_ABI
 #undef PRIMITIVE_ABI_0
 #undef PRIMITIVE_ABI_1

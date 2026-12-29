@@ -343,12 +343,23 @@ static inline Value prim_gensym(const Value *a);
    comparison so side effects occur once, in source order. */
 static Value expand_numeric_call(Value form, MacroContext *context) {
     Value op = first(form), args = rest(form);
+    if (op.tag != SYM) return form;
+    if (args.tag == PAIR && rest(args).tag == PAIR && rest(rest(args)).tag == NIL) {
+        const char *bounded = word(op, "truncate") ? "%truncate-div" : word(op, "floor") ? "%floor-div" :
+                              word(op, "ceiling") ? "%ceiling-div" : word(op, "round") ? "%round-div" :
+                              word(op, "atan") ? "%atan2" : NULL;
+#ifndef NORN_ARCHIVED_MACROS
+        if (bounded && !find_definition(context->functions, op.as.symbol))
+            return cons(symbol(bounded), args);
+#else
+        (void)bounded;
+#endif
+        return form;
+    }
     int arithmetic = word(op, "+") || word(op, "-") || word(op, "*");
     int distinct = word(op, "/=");
     if (!arithmetic && !distinct && !word(op, "=") && !word(op, "<") &&
         !word(op, ">") && !word(op, "<=") && !word(op, ">="))
-        return form;
-    if (args.tag == PAIR && rest(args).tag == PAIR && rest(rest(args)).tag == NIL)
         return form;
     if (find_definition(context->functions, op.as.symbol)) return form;
 
@@ -368,13 +379,27 @@ static Value expand_numeric_call(Value form, MacroContext *context) {
         name_tail = &name_tail->as.pair->rest;
     }
 
+    if (arithmetic && rest(names).tag == NIL) {
+        Value operand = first(names);
+        Value unary = symbol(word(op, "-") ? "%negate" : "%unary-plus");
+        if (word(op, "*")) return list3(symbol("let*"), bindings, list3(op, integer(1), operand));
+        return list3(symbol("let*"), bindings, list2(unary, operand));
+    }
+
+    Value promoted = nil();
+    Value *promoted_tail = &promoted;
+    for (Value cursor = names; cursor.tag == PAIR; cursor = rest(cursor)) {
+        Value name = first(cursor), converted = prim_gensym(NULL);
+        *binding_tail = cons(list2(converted, list3(symbol("%number-peer"), name, quotation(names))), nil());
+        binding_tail = &binding_tail->as.pair->rest;
+        *promoted_tail = cons(converted, nil());
+        promoted_tail = &promoted_tail->as.pair->rest;
+    }
+    names = promoted;
+
     if (arithmetic) {
         Value accumulator = first(names);
         Value remaining = rest(names);
-        if (remaining.tag == NIL) {
-            Value identity = integer(word(op, "*") ? 1 : 0);
-            return list3(symbol("let*"), bindings, list3(op, identity, accumulator));
-        }
         for (; remaining.tag == PAIR; remaining = rest(remaining)) {
             Value next = prim_gensym(NULL);
             *binding_tail = cons(list2(next, list3(op, accumulator, first(remaining))), nil());
@@ -415,6 +440,12 @@ static Value eval_step(Value form, EvalBinding *env, MacroContext *context) {
     if (expanded.tag == PAIR) expanded = expand_numeric_call(expanded, context);
     if (expanded.tag != PAIR) return eval_form(expanded, env, context);
     Value op = first(expanded), args = rest(expanded);
+    if (word(op, "%number-peer")) {
+        Value value = eval_form(first(args), env, context);
+        for (Value names = first(rest(first(rest(args)))); names.tag == PAIR; names = rest(names))
+            if (eval_form(first(names), env, context).tag == FLT) return floating(numeric_float(value));
+        return value;
+    }
 #ifndef NORN_ARCHIVED_MACROS
     if (word(op, "%list-many"))
         return eval_form(first(rest(rest(rest(args)))), env, context);
@@ -546,6 +577,13 @@ static int core_list_function(Value name) {
         if (word(name, names[i])) return 1;
     return 0;
 }
+#if !defined(NORN_SEED_READER) && !defined(NORN_ARCHIVED_MACROS)
+static int core_numeric_function(Value name) {
+    return word(name, "min") || word(name, "max") || word(name, "abs") ||
+           word(name, "zerop") || word(name, "plusp") || word(name, "minusp") ||
+           word(name, "1+") || word(name, "1-");
+}
+#endif
 static Value expand_form(Value form, MacroContext *context, unsigned depth);
 static inline Value expand_sequence(Value forms, MacroContext *context, unsigned depth) {
     Value result = nil();
@@ -567,6 +605,19 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
     Value op = first(form), args = rest(form);
     size_t line = form_line(form);
     if (word(op, "quote") || word(op, "declaim") || word(op, "declare")) return form;
+#ifdef NORN_SEED_READER
+    if (word(op, "%number-peer")) {
+        Value result = first(args);
+        for (Value names = first(rest(first(rest(args)))); names.tag == PAIR; names = rest(names))
+            result = list3(symbol("%number-promote"), result, first(names));
+        return at_line(result, line);
+    }
+#elif !defined(NORN_ARCHIVED_MACROS)
+    if (!context->expanding_library && core_numeric_function(op) &&
+        !find_definition(context->functions, op.as.symbol))
+        return at_line(cons(symbol("%numeric-library-call"),
+                       cons(op, expand_sequence(args, context, depth + 1))), line);
+#endif
     if (word(op, "%union-dispatch") && args.tag == PAIR) {
         /* An arm begins with a case name, not a function or macro call. */
         Value subject = expand_form(first(args), context, depth + 1);
@@ -634,6 +685,9 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
         if (!context->expanding_library && core_list_function(target) &&
             !find_definition(context->functions, target.as.symbol))
             return at_line(list2(symbol("%list-function"), target), line);
+        if (!context->expanding_library && core_numeric_function(target) &&
+            !find_definition(context->functions, target.as.symbol))
+            return at_line(list2(symbol("%numeric-function"), target), line);
 #endif
         if (!starts(target, "lambda")) return form;
         return at_line(list2(op, expand_form(target, context, depth + 1)), line);
@@ -721,7 +775,7 @@ static void request_library_functions(Value form, Value library, Value *requeste
         return;
     }
     Value name = word(op, "function") || word(op, "specialize") || word(op, "%list-call") ||
-                 word(op, "%list-function")
+                 word(op, "%list-function") || word(op, "%numeric-library-call") || word(op, "%numeric-function")
         ? first(args) : op;
     if (name.tag == SYM && (name.as.symbol[0] == '%' ? bundled :
                            !find_definition(context->functions, name.as.symbol))) {

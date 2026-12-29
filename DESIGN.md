@@ -357,15 +357,59 @@ signed 64-bit integer. Whitespace and trailing bytes are rejected. Its
 `:fails parse-integer-error` union has `invalid-integer` and
 `integer-out-of-range` cases, each carrying the original text.
 
-## Number tokens
+## Numbers
 
-The source and data readers accept signed decimal 64-bit integers. An unescaped
-token that begins with an optional sign and a digit or a dot followed by a digit
-is rejected if it is not an integer. The diagnostic includes the input path,
-line, and complete token. Integer overflow has its own diagnostic. The names
-`1+`, `1-`, `+`, `-`, and `...` remain symbols. Escape a numeric-looking symbol
-with vertical bars, as in `|1.5|`. The symbol printer uses the same rule so the
-printed symbol can be read again.
+Integers are signed 64-bit values. Floats are IEEE 754 binary64 values.
+Typed code carries the float bits in one machine word, including when the
+word is stored in a list, array, aggregate, closure, or generic instance.
+A float in a `sexp` has a counted box. Generic list operations use the
+same element storage and specialization rules as for other word types.
+
+A finite float token has an optional sign, decimal digits, and a decimal
+point with digits after it, a decimal exponent, or both. Exponents use
+`e` or `E` followed by an optional sign and digits. For example, `3.14`,
+`-0.5`, `1e5`, and `2.5e-3` are floats. A decimal point requires digits
+on both sides. The spellings `+inf.0`, `-inf.0`, and `+nan.0` represent
+infinities and a canonical quiet NaN. The sign and payload of a NaN are
+outside the text round-trip contract.
+
+The source and data readers reject unsupported numeric-looking tokens such
+as `1/2`, `.5`, and `.5.`, with the input path, line, and complete token.
+Integer overflow has its own diagnostic. The names `1+`, `1-`, `+`, `-`,
+and `...` remain symbols. Vertical bars escape number spellings when a
+symbol is intended. The symbol printer uses the same grammar.
+
+Arithmetic and comparison arguments are evaluated once from left to right.
+Integer-only addition, subtraction, multiplication, and comparisons use
+their original checked integer operations. If any operand is a float,
+integer operands are converted to binary64 for the operation. Float
+division uses `/`. Division with two integer operands is a compile error
+that suggests `truncate` for an integer quotient or `float` for promotion.
+Float arithmetic follows IEEE overflow, underflow, and division-by-zero
+behavior. The compiler emits no fast-math flags.
+
+`=`, `<`, `<=`, `>`, and `>=` are false for a pair containing NaN.
+`/=` treats a NaN as unequal to any float, including itself. Float `eql`
+uses numeric equality between floats. It treats both signed zeros as
+equal and returns false for NaNs. The stable list sort uses the supplied
+predicate. With `#'<`, signed zeros are ties and comparisons involving
+NaNs are unordered. Use a predicate that explicitly places NaNs to obtain
+a sorted sequence containing them.
+
+`floatp` recognizes floats and `float` converts an integer or returns its
+float argument. `min`, `max`, `abs`, `zerop`, `plusp`, `minusp`, `1+`,
+`1-`, `incf`, and `decf` accept floats. Minimum and maximum propagate
+NaN. `sqrt`, `expt`, `exp`, `log`, `sin`, `cos`, `tan`, and `atan` use
+binary64 math. `truncate`, `floor`, `ceiling`, and `round` return signed
+64-bit integers. They stop on a nonfinite or out-of-range result, and
+`round` breaks halfway ties toward the even integer.
+
+The printer and `float-to-string` use the shortest decimal spelling that
+round-trips to the same finite binary64 bits, preserving negative zero.
+An exponent or a decimal point keeps the output distinguishable from an
+integer, including `3.0` and `-0.0`. `parse-float` requires one complete
+float token and has a typed failure for invalid text. `read-float` streams
+one float from a typed input and uses the typed reader's error channel.
 
 ## Typed data input
 

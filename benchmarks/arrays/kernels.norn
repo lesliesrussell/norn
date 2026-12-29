@@ -61,3 +61,36 @@
     (multiply left right (mut result) n)
     (let* ((checksum (sum-array result)))
       checksum)))
+
+(declaim
+  (ftype (function ((array-of float)) float) sum-floats)
+  (ftype (function ((array-of float) (array-of float) (mut (array-of float)) fixnum) fixnum) multiply-floats)
+  (ftype (function (fixnum) fixnum) run-float-sum run-float-matrix))
+
+(defun sum-floats (values)
+  (let* ((total 0.0))
+    (dotimes (i (length values) total)
+      (setq total (+ total (aref values i))))))
+
+(defun multiply-floats (left right (mut result) n)
+  (dotimes (row n 0)
+    (dotimes (column n)
+      (let* ((sum 0.0))
+        (dotimes (k n)
+          (setq sum (+ sum (* (aref left (+ (* row n) k))
+                              (aref right (+ (* k n) column))))))
+        (setf (aref result (+ (* row n) column)) sum)))))
+
+(defun run-float-sum (n)
+  (let* ((values (make-array n :element-type 'float)))
+    (dotimes (i n)
+      (setf (aref values i) (float (- n i))))
+    (truncate (sum-floats values))))
+
+(defun run-float-matrix (n)
+  (let* ((size (* n n))
+         (left (make-array size :element-type 'float :initial-element 1.0))
+         (right (make-array size :element-type 'float :initial-element 2.0))
+         (result (make-array size :element-type 'float)))
+    (multiply-floats left right (mut result) n)
+    (truncate (sum-floats result))))

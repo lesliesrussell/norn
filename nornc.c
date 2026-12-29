@@ -4,8 +4,9 @@
 
 enum {
     T_NIL = 1 << NIL, T_INT = 1 << INT, T_SYM = 1 << SYM, T_STR = 1 << STR,
+    T_FLT = 1 << FLT, T_NUM = T_INT | T_FLT,
     T_PAIR = 1 << PAIR, T_FN = 1 << FN, T_END = 1 << END,
-    T_LIST = T_NIL | T_PAIR | (1 << TYPED_LIST), T_BOOL = T_NIL | T_SYM, T_ANY = T_LIST | T_INT | T_SYM | T_STR | T_FN | T_END
+    T_LIST = T_NIL | T_PAIR | (1 << TYPED_LIST), T_BOOL = T_NIL | T_SYM, T_ANY = T_LIST | T_NUM | T_SYM | T_STR | T_FN | T_END
 };
 typedef struct {
     unsigned mask;
@@ -143,6 +144,9 @@ static void literal(Value v) {
         fputs("integer(", stdout);
         c_integer(v.as.integer);
         putchar(')');
+        break;
+    case FLT:
+        printf("floating(float_from_bits(UINT64_C(%" PRIu64 ")))", float_bits(v.as.floating));
         break;
     case SYM:
         fputs("symbol(", stdout);
@@ -331,6 +335,16 @@ static Expr compile_call(Expr fn, Value args, Binding *locals, const char *name)
     }
     Type result = unknown;
     result.mask = fn.type.result;
+    if (name && n == 2 && !find(functions, name)) {
+        if (strcmp(name, "/") == 0 && argv[0].type.mask == T_INT && argv[1].type.mask == T_INT)
+            compile_error("/ needs a float operand. Use truncate or float", NULL);
+        if (result.mask == T_NUM) {
+            if (argv[0].type.mask == T_FLT || argv[1].type.mask == T_FLT)
+                result.mask = T_FLT;
+            else if (argv[0].type.mask == T_INT && argv[1].type.mask == T_INT)
+                result.mask = T_INT;
+        }
+    }
     Expr e = start(result);
     printf("Value fn = e%d(env);\n", fn.id);
     if (n) {
