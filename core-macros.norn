@@ -326,3 +326,90 @@
 (defmacro handle (call &rest handlers)
   (let* ((received (gensym)))
     `(%handle ,call ,received (match ,received ,@handlers))))
+
+(defmacro not (value) `(null ,value))
+(defmacro 1+ (value) `(+ ,value 1))
+(defmacro 1- (value) `(- ,value 1))
+
+; Array places must name a resource. Capture the index once without moving it.
+(defun update-place-index (place)
+  (if (and (consp place) (eq (car place) 'aref)
+           (consp (cdr place)) (symbolp (car (cdr place)))
+           (consp (cdr (cdr place))) (null (cdr (cdr (cdr place)))))
+      (car (cdr (cdr place)))
+      (macro-error place '|expected a variable or an aref place on a named array|)))
+
+(defun arithmetic-place (operator place delta)
+  (if (symbolp place)
+      `(setf ,place (,operator ,place ,delta))
+      (let* ((index (gensym))
+             (index-form (update-place-index place))
+             (element (list 'aref (car (cdr place)) index)))
+        `(let* ((,index ,index-form))
+           (setf ,element (,operator ,element ,delta))))))
+
+(defun increment-amount (amount)
+  (if amount
+      (if (cdr amount)
+          (macro-error amount '|expected at most one increment amount|)
+          (car amount))
+      1))
+
+(defmacro incf (place &rest amount)
+  (arithmetic-place '+ place (increment-amount amount)))
+
+(defmacro decf (place &rest amount)
+  (arithmetic-place '- place (increment-amount amount)))
+
+(defmacro push (item place)
+  (if (symbolp place)
+      `(setf ,place (cons ,item ,place))
+      (let* ((value (gensym)) (index (gensym))
+             (index-form (update-place-index place))
+             (element (list 'aref (car (cdr place)) index)))
+        `(let* ((,value ,item) (,index ,index-form))
+           (setf ,element (cons ,value ,element))))))
+
+(defun pop-place (place)
+  (let* ((old (gensym)))
+    `(let* ((,old ,place))
+       (prog1 (if (null ,old) (to-sexp nil) (to-sexp (car ,old)))
+         (setf ,place (cdr ,old))))))
+
+(defmacro pop (place)
+  (if (symbolp place)
+      (pop-place place)
+      (let* ((index (gensym))
+             (index-form (update-place-index place))
+             (element (list 'aref (car (cdr place)) index)))
+        `(let* ((,index ,index-form)) ,(pop-place element)))))
+
+(defmacro prog1 (first &body body)
+  (let* ((result (gensym)))
+    `(let* ((,result ,first)) ,@body ,result)))
+
+(defun case-key-tests (value keys)
+  (if keys
+      (cons `(eql (to-sexp ,value) (to-sexp ',(car keys))) (case-key-tests value (cdr keys)))))
+
+(defun case-default-p (clauses)
+  (if (null clauses) nil
+      (if (cdr clauses) (case-default-p (cdr clauses))
+          (let* ((key (car (car clauses))))
+            (or (eq key t) (eq key 'otherwise))))))
+
+(defun case-clauses (value clauses boxed)
+  (if clauses
+      (let* ((clause (car clauses)) (keys (car clause)))
+        (if (or (eq keys t) (eq keys 'otherwise))
+            (if (cdr clauses) (macro-error clause '|case default must be last|)
+                `(progn ,@(cdr clause)))
+            (let* ((result `(progn ,@(cdr clause))))
+              `(if (or ,@(case-key-tests value (if (consp keys) keys (if keys (list keys)))))
+                   ,(if boxed `(to-sexp ,result) result)
+                   ,(case-clauses value (cdr clauses) boxed)))))
+      '(to-sexp nil)))
+
+(defmacro case (key &body clauses)
+  (let* ((value (gensym)))
+    `(let* ((,value ,key)) ,(case-clauses value clauses (null (case-default-p clauses))))))

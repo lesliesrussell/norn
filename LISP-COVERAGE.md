@@ -55,6 +55,12 @@ Evidence: [common-lisp fixture](tests/common-lisp.norn), [rest parameters](tests
 | `defunion` | `(defunion shape (circle (r fixnum)) (square (side fixnum)))` | Present, Norn extension. Closed immutable nominal sum type, optionally parameterized. No ANSI Common Lisp counterpart. |
 | `match` | `(match (to-sexp '(1)) ((list (var x)) x) (_ nil))` | Present, Norn extension. Literal, variable, wildcard, list, cons, and typed record/case patterns. Optional `:when` guards and checked aggregate coverage. |
 | `handle` | `(handle (positive -5) ((negative (var n)) (- 0 n)))` | Present, Norn extension. Handles declared error values by pattern, with matching success/handler types. Does not install a Common Lisp condition handler. |
+| `incf` | `(let* ((x 1)) (incf x))` | Partly working. Variable or named-array element place, optional delta, and the new value. No general place expanders. |
+| `decf` | `(let* ((x 3)) (decf x 2))` | Partly working. Same place restrictions as `incf`. |
+| `push` | `(let* ((xs '(2))) (push 1 xs))` | Partly working. Evaluates the item before the place index, stores the new list and returns it. Norn places and immutable proper-list rules apply. |
+| `pop` | `(let* ((xs '(1 2))) (pop xs))` | Partly working. Updates a supported place and returns its first value, or `nil` when empty. The result is mixed data to allow either an element or `nil`. |
+| `prog1` | `(prog1 1 (prin1 2))` | Present for ordinary storable values. Owned resources follow lexical restrictions. |
+| `case` | `(case 2 ((1 2) 'small) (otherwise 'other))` | Partly working. Evaluates the key once, uses `eql`, and allows a final `t` or `otherwise`. With no default, it returns mixed data so an unmatched key can yield `nil`. |
 | `compiler-bootstrap` | `(compiler-bootstrap (to-sexp 1) 1)` | Present, compiler hook. Expands to the native arm or the C-seed arm according to `native-source-p`. |
 
 Evidence: [core definitions](core-macros.norn), [local jump tests](tests/jump-loops.norn), [aggregate tests](tests/aggregates.norn), [effect tests](tests/effects.norn).
@@ -76,6 +82,19 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `>=` | `(>= 3 3 2)` | Partly working. One or more integers, with direct greater-or-equal comparisons. |
 | `<=` | `(<= 1 1 2)` | Partly working. One or more integers, with direct less-or-equal comparisons. |
 | `/=` | `(/= 1 2 3)` | Partly working. One or more integers, comparing all pairs for distinctness. |
+| `not` | `(not nil)` | Present, direct calls expand to `null`. |
+| `1+` | `(1+ 4)` | Partly working. Inlined checked fixnum increment. |
+| `1-` | `(1- 4)` | Partly working. Inlined checked fixnum decrement. |
+| `min` | `(min 3 1 2)` | Partly working. One or more fixnums. |
+| `max` | `(max 3 1 2)` | Partly working. One or more fixnums. |
+| `abs` | `(abs -7)` | Partly working. Fixnums only. The absolute value of the minimum fixnum overflows. |
+| `zerop` | `(zerop 0)` | Partly working. Fixnums only. |
+| `plusp` | `(plusp 2)` | Partly working. Fixnums only. |
+| `minusp` | `(minusp -2)` | Partly working. Fixnums only. |
+| `evenp` | `(evenp -4)` | Present for Norn integers. |
+| `oddp` | `(oddp -3)` | Present for Norn integers. |
+| `mod` | `(mod -7 3)` | Partly working. Fixnum remainder with the divisor's sign, giving 2 here. |
+| `rem` | `(rem -7 3)` | Partly working. Fixnum remainder with the dividend's sign, giving -1 here. |
 | `eq` | `(eq 42 42)` | Partly working. Alias of Norn `eql`. Integers compare by value and symbols by spelling, with identity for reference objects. |
 | `eql` | `(eql 'name 'name)` | Partly working. Same-kind integer value or symbol spelling. Reference objects compare by identity. No CL character/number tower or distinct same-spelled package symbols. |
 | `equal` | `(equal '(1 "x") '(1 "x"))` | Partly working. Recurses through list contents and compares string content. Other supported objects use Norn `eql` behavior. No Common Lisp pathname or bit-vector cases. |
@@ -246,7 +265,7 @@ The comparison below groups common operations by implementation dependency. **No
 
 | Everyday Common Lisp item | Status and reason | Can be written in Norn today? |
 |---|---|---|
-| `not`, `identity`, `constantly`, `complement`, `atom`, `listp`, `endp` | Missing as bundled names. Existing booleans, predicates and closures cover their common cases. | Norn library, with checked concrete function signatures where needed. |
+| `identity`, `constantly`, `complement`, `atom`, `listp`, `endp` | Missing as bundled names. Existing booleans, predicates and closures cover their common cases. | Norn library, with checked concrete function signatures where needed. |
 | `first` through `tenth`, `rest`, `caar` through the composite `c[ad]+r` family, `nth`, `nthcdr`, `last`, `butlast` | Missing as public operators. Some composite selectors are private compiler functions. | Norn library for proper lists. |
 | List `length`, `list-length`, `reverse`, `copy-list`, `copy-tree`, `make-list`, `list*` | Missing or partly working through narrower `length`, `append`, `clone`, and `list`. | Norn library for proper lists, including a proper-tail `list*`. General dotted `list*` and circular `list-length` need runtime support. |
 | `mapcar`, `mapc`, `mapcan`, `reduce`, `every`, `some`, `notany`, `notevery` | Missing as bundled functions. The repository shows user-defined typed maps. | Norn library for specific sequence types. Destructive `mapcan`, generic sequence dispatch, and compatible keyword signatures need additional support. |
@@ -255,11 +274,11 @@ The comparison below groups common operations by implementation dependency. **No
 | `sort`, `stable-sort`, `merge`, `replace`, `fill` | Missing as bundled operations. | Norn library for persistent lists or mutable arrays. CL destructive list behavior requires mutable cells. Array replacement and filling can use current array stores. |
 | `rplaca`, `rplacd`, `nconc`, `nreverse`, `delete`, `(setf (car ...))`, `(setf (cdr ...))` | Left out on purpose. Cells are immutable and counted spines may be shared. | Compiler/runtime or a different representation. Persistent equivalents can be written today. |
 | Dotted pairs, improper and cyclic lists, `#n=`/`#n#` | Left out on purpose for improper tails and cycles. The reader only implements its explicit dispatch subset. | Runtime/reader for CL objects and literal syntax. Use proper pairs represented as two-element lists or records today. |
-| `flet`, full `labels` | Missing / partly working. The bundled `labels` is a local jump, not a general function namespace binding. | Nonrecursive lexical-function patterns can use lambda bindings and `funcall`. Full lexical function names, mutual local recursion, and escaping local functions need compiler support or a restricted source transformation. |
+| `flet`, full `labels` | Missing / partly working. The bundled `labels` is a local jump, not a general function namespace binding. | A lambda binding and `funcall` provide a workaround. A faithful `flet` needs lexical function-name resolution across macro expansion and `function` references, which Norn does not expose to a library macro. |
 | `block`, `return-from`, `return`, `tagbody`, `go` | Missing. The compiler's iteration jump does not expose general named exits or labels. | Compiler/runtime for transparent semantics. Structured early results and tail-call state machines can be written today. |
 | `catch`, `throw`, `unwind-protect` | Missing. No arbitrary nonlocal exits or user-defined unwinding scopes. | Compiler/runtime for dynamic transfer and guaranteed cleanup on arbitrary exit. Owned resources and typed returns cover narrower use cases. |
-| `case`, `ecase`, `typecase`, `etypecase`, `assert`, `check-type` | Missing as bundled macros. Norn has `cond`, typed `match`, and a small set of type predicates. | Norn macros for supported literal/type guards and fatal errors. Full CL type lattice and condition/restart behavior need changes. |
-| `incf`, `decf`, `push`, `pop`, `pushnew`, `rotatef`, `shiftf`, `psetq`, `psetf` | Missing. Assignment supports only defined places. | Norn macros for variable places and selected array cases. Generalized place evaluation and multiple-value cases need compiler support. |
+| `ecase`, `typecase`, `etypecase`, `assert`, `check-type` | Missing as bundled macros. Norn has `cond`, typed `match`, and a small set of type predicates. | Norn macros for supported literal/type guards and fatal errors. Full CL type lattice and condition/restart behavior need changes. |
+| `pushnew`, `rotatef`, `shiftf`, `psetq`, `psetf` | Missing. Assignment supports only defined places. | Norn macros for variable places and selected array cases. Generalized place evaluation and multiple-value cases need compiler support. |
 | `setf` expansion protocols, `defsetf`, `define-setf-expander`, `get-setf-expansion` | Missing. Places are recognized directly by the compiler. | Compiler support for extensible syntax and assignment protocols. |
 | `destructuring-bind` | Missing as a runtime binding form. Macro parameters can destructure lists, and `match` can bind pattern variables. | Norn macro for proper-list destructuring. Complete CL lambda-list and error behavior need changes. |
 | `macrolet`, `symbol-macrolet`, `define-symbol-macro`, `macroexpand-1`, `macro-function`, compiler macros | Missing. Top-level macro registration and repeated expansion expose no lexical macro environments or one-step expansion interface. | Compiler/macro-runtime support for compatibility. Some source transforms can instead use top-level macros. |
@@ -269,7 +288,7 @@ The comparison below groups common operations by implementation dependency. **No
 | `eval-when`, `locally`, `load-time-value`, `proclaim`, `deftype`, `defconstant` | Missing. Norn supports fixed compile-time declarations and its own macro evaluator. | Compiler support for equivalent phase, type, or constant semantics. Some lexical conveniences can be macros. |
 | `eval`, `compile`, `compile-file`, `load`, REPL/environment introspection | Missing as language APIs. `nornc` compiles files externally and macro evaluation is internal. | A restricted evaluator for list syntax can be written in Norn. Full native compilation, loading, or Lisp environments need compiler/runtime or host integration. |
 | `defpackage`, `in-package`, `intern`, `find-symbol`, `symbol-name`, `make-symbol`, `keywordp`, `export`, `use-package`. Property lists `get`, `remprop` | Missing. Norn resolves symbol spelling without CL packages or public symbol metadata. | Compiler/runtime for symbols and package identity. Application namespaces or symbol-to-value associations can use records/lists. |
-| `1+`, `1-`, `min`, `max`, `abs`, `zerop`, `plusp`, `minusp`, `evenp`, `oddp`, `mod`, `rem`, `floor`, `ceiling`, `round` | Missing as bundled operators. Only the checked integer operators and truncating divide are supplied. | Norn library for signed 64-bit inputs where results fit. Full numeric domains and secondary quotient/remainder return values need runtime/ABI changes. |
+| `floor`, `ceiling`, `round` | Missing as bundled operators. Only the checked integer operators and truncating divide are supplied. | Norn library for signed 64-bit inputs where results fit. Full numeric domains and secondary quotient/remainder return values need runtime/ABI changes. |
 | `ash`, `logand`, `logior`, `logxor`, `lognot`, `ldb`, `dpb`, `random`, `make-random-state` | Missing. No native bit operations or random-state primitives. | Some integer operations and deterministic generators can be encoded using arithmetic. Native word operations, host entropy, and CL state semantics need primitives/runtime. |
 | Bignums, ratios, floats, complex values, `number`, `real`, `rational`, `float`, `complex`, `expt`, `sqrt`, `sin` and numeric coercion | Missing beyond Norn's single integer representation. Some unsupported textual forms may be read as symbols. | Runtime/reader/compiler for native values, arithmetic and literals. Software arithmetic over Norn lists/records is possible with a different API. |
 | `character`, `#\a`, `char`, `char-code`, `code-char`, `char=`, `char-upcase`, `alpha-char-p` | Missing. No character scalar or string element access. | Runtime/reader for compatible character values and access. An application can encode characters as integers. |

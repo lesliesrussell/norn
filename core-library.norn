@@ -1,0 +1,55 @@
+; Public functions are pulled in only when a program refers to them.
+(declaim (ftype (function (sexp) boolean) not))
+(defun not (value) (null value))
+
+(declaim (ftype (function (fixnum) fixnum) 1+))
+(defun 1+ (value) (+ value 1))
+
+(declaim (ftype (function (fixnum) fixnum) 1-))
+(defun 1- (value) (- value 1))
+
+(declaim (ftype (function (fixnum &rest fixnum) fixnum) min))
+(defun min (value &rest values)
+  (labels ((choose (best remaining)
+             (if (null remaining) best
+                 (let* ((next (car remaining)))
+                   (choose (if (< next best) next best) (cdr remaining))))))
+    (choose value values)))
+
+(declaim (ftype (function (fixnum &rest fixnum) fixnum) max))
+(defun max (value &rest values)
+  (labels ((choose (best remaining)
+             (if (null remaining) best
+                 (let* ((next (car remaining)))
+                   (choose (if (> next best) next best) (cdr remaining))))))
+    (choose value values)))
+
+(declaim (ftype (function (fixnum) fixnum) abs))
+(defun abs (value) (if (< value 0) (- 0 value) value))
+
+(declaim (ftype (function (fixnum) boolean) zerop))
+(defun zerop (value) (= value 0))
+
+(declaim (ftype (function (fixnum) boolean) plusp))
+(defun plusp (value) (> value 0))
+
+(declaim (ftype (function (fixnum) boolean) minusp))
+(defun minusp (value) (< value 0))
+
+(declaim (ftype (function (fixnum fixnum) fixnum) rem))
+(defun rem (number divisor)
+  (if (= divisor -1) 0
+      (- number (* (truncate number divisor) divisor))))
+
+(declaim (ftype (function (fixnum fixnum) fixnum) mod))
+(defun mod (number divisor)
+  (let* ((remainder (rem number divisor)))
+    (if (or (= remainder 0) (if (< remainder 0) (< divisor 0) (> divisor 0)))
+        remainder
+        (+ remainder divisor))))
+
+(declaim (ftype (function (fixnum) boolean) evenp))
+(defun evenp (value) (= (rem value 2) 0))
+
+(declaim (ftype (function (fixnum) boolean) oddp))
+(defun oddp (value) (/= (rem value 2) 0))

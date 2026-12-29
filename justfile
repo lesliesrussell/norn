@@ -41,7 +41,7 @@ _config:
 
 [private]
 _macros: _config
-    @{{rebuild}} build/norn_core_macros.h core-macros.norn -- python3 -c 'from pathlib import Path; import sys; Path(sys.argv[2]).write_text("static char norn_core_macros[] = {" + ",".join(map(str, Path(sys.argv[1]).read_bytes())) + ",0};\n")' core-macros.norn
+    @{{rebuild}} build/norn_core_macros.h core-macros.norn core-library.norn -- python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).write_text("".join("static char " + name + "[] = {" + ",".join(map(str, Path(path).read_bytes())) + ",0};\n" for name, path in (("norn_core_macros", "core-macros.norn"), ("norn_core_library", "core-library.norn"))))'
 
 [private]
 _seed: _macros

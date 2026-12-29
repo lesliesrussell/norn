@@ -67,6 +67,9 @@ for expression in '(- -9223372036854775808)' '(+ 9223372036854775807 1 -1)' '(* 
     grep -F 'integer overflow' "$tmp/error" >/dev/null
 done
 
+cat tests/everyday-basics.expected > "$tmp/expected"
+check_program tests/everyday-basics.norn
+
 ./nornc bootstrap.norn -o "$tmp/stage3.o"
 file "$tmp/stage3.o" | grep -F "Mach-O 64-bit object $NORN_ARCH" >/dev/null
 cmp build/norn-stage2.o "$tmp/stage3.o"

@@ -588,6 +588,68 @@ static inline int mentions_macroexpand(Value form) {
         if (mentions_macroexpand(first(form))) return 1;
     return 0;
 }
+/* Each library declaration introduces the function immediately after it.
+   Select definitions after macro expansion so macro-generated calls count. */
+static Value read_core_library(void) {
+    FILE *file = fmemopen(norn_core_library, sizeof(norn_core_library) - 1, "r");
+    if (!file) fail("could not open core library");
+    Reader reader = {.file = file, .ch = ' ', .line = 1};
+    Value functions = nil();
+    for (;;) {
+        Value declaration = read_form(&reader, 0);
+        if (declaration.tag == END) break;
+        Value definition = read_form(&reader, 0);
+        if (!starts(declaration, "declaim") || !starts(definition, "defun"))
+            fail("invalid bundled library definition");
+        functions = cons(list3(first(rest(definition)), declaration, definition), functions);
+    }
+    fclose(file);
+    return functions;
+}
+
+static void request_library_functions(Value form, Value library, Value *requested,
+                                      MacroContext *context) {
+    if (form.tag != PAIR || starts(form, "quote") || starts(form, "declaim") ||
+        starts(form, "declare")) return;
+    Value op = first(form);
+    Value args = rest(form);
+    Value name = word(op, "function") ? first(args) : op;
+    if (name.tag == SYM && !find_definition(context->functions, name.as.symbol)) {
+        for (Value cursor = library; cursor.tag == PAIR; cursor = rest(cursor)) {
+            Value entry = first(cursor);
+            if (!word(first(entry), name.as.symbol)) continue;
+            Value seen = *requested;
+            while (seen.tag == PAIR && !word(first(first(seen)), name.as.symbol))
+                seen = rest(seen);
+            if (seen.tag == NIL) {
+                *requested = cons(entry, *requested);
+                Value definition = first(rest(rest(entry)));
+                request_library_functions(definition, library, requested, context);
+            }
+            break;
+        }
+    }
+    if (word(op, "defun")) args = rest(rest(args));
+    else if (word(op, "lambda")) args = rest(args);
+    else if (op.tag == PAIR) request_library_functions(op, library, requested, context);
+    for (; args.tag == PAIR; args = rest(args))
+        request_library_functions(first(args), library, requested, context);
+}
+
+static Value include_core_library(Value program, MacroContext *context) {
+    Value library = read_core_library();
+    Value requested = nil();
+    for (Value forms = program; forms.tag == PAIR; forms = rest(forms))
+        request_library_functions(first(forms), library, &requested, context);
+
+    for (; requested.tag == PAIR; requested = rest(requested)) {
+        Value entry = first(requested);
+        Value definition = first(rest(rest(entry)));
+        program = cons(first(rest(entry)), cons(expand_form(definition, context, 0), program));
+    }
+    return program;
+}
+
 static inline Value expand_program(Value forms) {
     MacroContext *context = macro_context(1);
     index_eval_functions(context, forms);
@@ -615,6 +677,7 @@ static inline Value expand_program(Value forms) {
             declaration_tail = &declaration_tail->as.pair->rest;
         }
     }
+    result = include_core_library(result, context);
     if (install) result = cons(list2(symbol("install-macros"), quotation(declarations)), result);
     destroy_macro_context(context);
     return result;
