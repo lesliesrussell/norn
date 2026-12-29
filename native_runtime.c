@@ -1732,6 +1732,29 @@ static FileResult data_failure(NativeFile *file, size_t line, const char *reason
 }
 
 enum DataOperation { READ_FIXNUM, READ_STRING, ENTER_LIST, LEAVE_LIST, DATA_END };
+static int read_short_fixnum(Reader *reader, uint64_t *word) {
+    if (!reader->offset || reader->offset > reader->size) return 0;
+    const unsigned char *start = reader->buffer + reader->offset - 1;
+    const unsigned char *end = reader->buffer + reader->size;
+    int negative = *start == '-';
+    if (negative || *start == '+') ++start;
+    const unsigned char *cursor = start;
+    uint64_t value = 0;
+    /* Eighteen digits fit without an overflow check. Leave the reader
+       untouched whenever the general token scanner needs to take over. */
+    while (cursor != end && cursor - start < 18) {
+        unsigned digit = (unsigned)*cursor - '0';
+        if (digit > 9) break;
+        value = value * 10 + digit;
+        ++cursor;
+    }
+    if (cursor == start || cursor == end || !delimiter(*cursor)) return 0;
+    reader->offset = (size_t)(cursor - reader->buffer) + 1;
+    reader->ch = *cursor;
+    *word = negative ? (uint64_t)0 - value : value;
+    return 1;
+}
+
 FileResult nr_data_read(NativeFile *file, uint64_t operation, const char *signature) {
     if (!file->readable) return data_failure(file, 1, "io-error", signature);
     Reader *reader = typed_data_reader(file);
@@ -1749,6 +1772,7 @@ FileResult nr_data_read(NativeFile *file, uint64_t operation, const char *signat
     } else {
         switch (operation) {
         case READ_FIXNUM:
+            if (read_short_fixnum(reader, &word)) break;
             if (delimiter(ch)) reason = "expected-fixnum";
             else {
                 TokenSpan token = scan_buffered_atom(reader);
