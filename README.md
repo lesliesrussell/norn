@@ -7,7 +7,7 @@ produce a linkable Mach-O object for arm64 or x86-64.
 ```sh
 make
 ./nornc examples/smoke.norn -o /tmp/smoke.o
-cc /tmp/smoke.o build/norn-runtime.o -o /tmp/norn-smoke
+cc -Wl,-dead_strip /tmp/smoke.o build/norn-runtime.o -o /tmp/norn-smoke
 /tmp/norn-smoke
 make check
 ```

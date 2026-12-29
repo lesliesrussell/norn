@@ -41,3 +41,8 @@ ownership-changing objects were executed.
   1,633,744 bytes and the IR to about 5.8 MB. The matched benchmark was
   0.246 s versus 0.171 s, or 1.44×. The native benchmark adapters now
   explicitly reference the entries they call from outside the Norn code.
+
+* Dead stripping at link time reduced the hello executable from 165,080
+  to 35,704 bytes. It reduced the rebuilt arena benchmark executable
+  from 604,520 to 582,976 bytes, and the matched run stayed at 1.43×.
+  These savings apply to linked executables.

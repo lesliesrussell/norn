@@ -57,7 +57,8 @@ def prepare(arena_binary=None):
     rebuilt = BUILD / "rebuilt"
     obj = BUILD / "rebuilt.o"
     run([ROOT / "nornc", input_path, "-o", obj], env={**os.environ, "NORN_ARCH": arch})
-    run([*shlex.split(cc), "-arch", arch, obj, ROOT / "build/norn-driver.o", "-o", rebuilt])
+    run([*shlex.split(cc), "-arch", arch, "-Wl,-dead_strip", obj,
+         ROOT / "build/norn-driver.o", "-o", rebuilt])
     return input_path, {"arena": arena.resolve(), "rebuilt": rebuilt}, obj
 
 

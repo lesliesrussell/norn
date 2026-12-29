@@ -37,7 +37,7 @@ build/norn-stage2.o: bootstrap.norn build/norn-stage1
 	NORN_CC="$(CC)" NORN_ARCH="$(NORN_ARCH)" ./build/norn-stage1 $< -o $@
 
 build/norn-stage1 build/norn-stage2: %: %.o build/norn-driver.o
-	$(CC) -arch $(NORN_ARCH) $(LDFLAGS) $^ -o $@
+	$(CC) -arch $(NORN_ARCH) -Wl,-dead_strip $(LDFLAGS) $^ -o $@
 
 build/norn-runtime.o build/norn-driver.o: native_runtime.c $(norn_headers) | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -arch $(NORN_ARCH) -std=c17 $(driver_flags) -Ibuild -c $< -o $@
