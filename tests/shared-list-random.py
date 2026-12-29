@@ -1,4 +1,5 @@
 """Compare randomized shared spines with independent Python lists."""
+import argparse
 import random
 import subprocess
 import sys
@@ -14,9 +15,8 @@ def observed(values):
     return f"({norn_list(values)} {norn_list(values[:2])})"
 
 
-def check(program):
-    rng = random.Random(SEED)
-    trials = 192
+def check(program, seed, trials):
+    rng = random.Random(seed)
     inputs = [norn_list([trials])]
     expected = []
 
@@ -46,9 +46,26 @@ def check(program):
         raise AssertionError(f"expected {len(expected)} results, got {len(lines)}")
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("program")
+    parser.add_argument("--cases", type=int, default=192, help="total cases across all seeds")
+    parser.add_argument("--seed", type=lambda value: int(value, 0), action="append")
+    args = parser.parse_args()
+    seeds = args.seed or [SEED]
+    if args.cases < len(seeds):
+        parser.error("--cases must allow at least one case per seed")
+
+    cases_per_seed, remainder = divmod(args.cases, len(seeds))
+    for index, seed in enumerate(seeds):
+        trials = cases_per_seed + (index < remainder)
+        try:
+            check(args.program, seed, trials)
+        except Exception:
+            print(f"shared-list seed: {seed:#x} ({trials} cases)", file=sys.stderr)
+            raise
+        print(f"shared-list seed {seed:#x}: {trials} cases passed", flush=True)
+
+
 if __name__ == "__main__":
-    try:
-        check(sys.argv[1])
-    except Exception:
-        print(f"shared-list seed: {SEED:#x}", file=sys.stderr)
-        raise
+    main()

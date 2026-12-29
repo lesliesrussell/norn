@@ -12,20 +12,26 @@ llvmflags := "-O3 -Wno-override-module"
 link_flags := "-Wl,-dead_strip"
 stage := env("STAGE", "Local run")
 rebuild := "sh " + quote(justfile_directory() + "/tools/rebuild.sh")
-headers := "norn_runtime.h macro_runtime.h build/norn_core_macros.h"
+headers := "norn_runtime.h norn_version.h macro_runtime.h build/norn_core_macros.h"
+guard := "python3 " + quote(justfile_directory() + "/tools/run-guarded.py")
+recipe := "just --justfile " + quote(justfile()) + " --working-directory " + quote(justfile_directory())
 
 [private]
 default:
     @just --justfile {{quote(justfile())}} --working-directory "$PWD" --list
 
 # Build the compiler and runtime.
-build: nornc
+build:
+    {{guard}} {{recipe}} _build
 
 alias all := build
+alias nornc := build
 
-nornc: _compiler _runtime
+[private]
+_build: _compiler _runtime
 
-build-stage2: _stage2
+build-stage2:
+    {{guard}} {{recipe}} _stage2
 
 [private]
 _config:
@@ -82,15 +88,23 @@ _stage2: _stage2_object _driver
 _compiler: _stage2
     @{{rebuild}} nornc build/norn-stage2 -- cp -p build/norn-stage2
 
-check: check-word-abi
+check:
+    {{guard}} {{recipe}} _check
+
+[private]
+_check: _check-word-abi
     sh tests/check.sh
     sh tests/check-llvm.sh
 
-check-word-abi: build
+check-word-abi:
+    {{guard}} {{recipe}} _check-word-abi
+
+[private]
+_check-word-abi: _build
     sh tests/check-word-abi.sh
 
 check-debug:
-    sh tests/check-debug.sh
+    {{guard}} sh tests/check-debug.sh
 
 bench: build
     python3 benchmarks/run.py --stage {{quote(stage)}}

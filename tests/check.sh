@@ -34,6 +34,18 @@ reject() {
     grep -F "$1" "$tmp/error" >/dev/null
 }
 
+# Exercise the C seed directly, including closures called after their defining frames return.
+./build/norn-seed tests/bootstrap-bindings.norn > "$tmp/bootstrap-bindings.c"
+grep -E 'Env local[0-9]+.*\.value = args\[' "$tmp/bootstrap-bindings.c" >/dev/null
+grep -E 'Env local[0-9]+.*\.value = e[0-9]+\(env\)' "$tmp/bootstrap-bindings.c" >/dev/null
+grep -E 'env = bind\(env, [0-9]+, args\[' "$tmp/bootstrap-bindings.c" >/dev/null
+grep -E 'env = bind\(env, [0-9]+, e[0-9]+\(env\)' "$tmp/bootstrap-bindings.c" >/dev/null
+"$NORN_CC" -arch "$NORN_ARCH" -O1 -std=c17 ${CPPFLAGS:-} -I. -Ibuild \
+    "$tmp/bootstrap-bindings.c" -o "$tmp/bootstrap-bindings"
+"$tmp/bootstrap-bindings" > "$tmp/actual"
+printf '%s\n' '(10 11 22 33 12 24 36)' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
 ./nornc bootstrap.norn -o "$tmp/stage3.o"
 file "$tmp/stage3.o" | grep -F "Mach-O 64-bit object $NORN_ARCH" >/dev/null
 cmp build/norn-stage2.o "$tmp/stage3.o"
@@ -43,6 +55,10 @@ link_program "$tmp/stage3-smoke.o" "$tmp/stage3-smoke"
 "$tmp/stage3-smoke" > "$tmp/actual"
 printf '%s\n' '(42 t (norn (works) -7) 21)' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
+
+version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
+test -n "$version"
+test "$(./nornc --version)" = "nornc $version"
 
 # Exercise the one-command link through PATH and from outside the checkout.
 (cd "$tmp" && PATH="$root:$PATH" nornc "$root/examples/smoke.norn" -o "./smoke program") > "$tmp/compiler-stdout" 2> "$tmp/compiler-progress"

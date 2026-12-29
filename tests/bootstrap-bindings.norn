@@ -1,0 +1,23 @@
+(defun stack-bindings (n)
+  (let* ((incremented (+ n 1)))
+    (+ incremented incremented)))
+
+(defun capture-parameter (start)
+  (function (lambda () (setq start (+ start 1)))))
+
+(defun capture-in-initializer (start)
+  (let* ((counter start)
+         (next (lambda () (setq counter (+ counter 2)))))
+    next))
+
+(defun capture-in-body (start)
+  (let* ((counter start))
+    (lambda () (setq counter (+ counter 3)))))
+
+(let* ((parameter (capture-parameter 10))
+       (initializer (capture-in-initializer 20))
+       (body (capture-in-body 30)))
+  (prin1 (list (stack-bindings 4)
+               (funcall parameter) (funcall initializer) (funcall body)
+               (funcall parameter) (funcall initializer) (funcall body)))
+  (terpri))

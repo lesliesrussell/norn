@@ -9,6 +9,8 @@ just build
 /tmp/smoke
 ```
 
+Run `./nornc --version` to print the compiler version. See the [changelog](CHANGELOG.md) for release changes.
+
 An output ending in `.o` produces a Mach-O object for separate linking.
 Omit `-o` to print LLVM IR. Omit the input filename or use `-` to read
 standard input. `NORN_CC` selects the Clang driver, and `NORN_ARCH`

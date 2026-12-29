@@ -7,6 +7,7 @@ static _Noreturn void norn_exit(int status);
 extern void norn_entry(Env *);
 
 #ifdef NORN_COMPILER_DRIVER
+#include "norn_version.h"
 #include <mach-o/dyld.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -2222,6 +2223,10 @@ static void remove_temps(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+        puts("nornc " NORN_VERSION);
+        return 0;
+    }
     program_argc = argc;
     program_argv = argv;
     const char *input = NULL, *output = NULL;
