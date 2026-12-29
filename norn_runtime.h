@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #ifndef NORN_EXIT
 #define NORN_EXIT exit
@@ -197,13 +199,36 @@ static inline Value apply(Value v, size_t argc, const Value *argv) {
 
 typedef struct {
     FILE *file;
+    unsigned char *buffer;
+    size_t offset;
+    size_t size;
+    int interactive;
     int ch;
     size_t line;
 } Reader;
+enum { READER_BUFFER_SIZE = 65536 };
+static inline ssize_t read_bytes(int fd, void *destination, size_t size) {
+    ssize_t count;
+    do {
+        count = read(fd, destination, size);
+    } while (count < 0 && errno == EINTR);
+    return count;
+}
 static inline void advance(Reader *r) {
     if (r->ch == '\n') ++r->line;
-    r->ch = fgetc(r->file);
-    if (r->ch == EOF && ferror(r->file)) fail("source read failed");
+    if (r->buffer) {
+        if (r->offset == r->size) {
+            if (r->interactive && fflush(stdout) == EOF) fail("output write failed");
+            ssize_t count = read_bytes(STDIN_FILENO, r->buffer, READER_BUFFER_SIZE);
+            if (count < 0) fail("source read failed");
+            r->offset = 0;
+            r->size = (size_t)count;
+        }
+        r->ch = r->offset < r->size ? r->buffer[r->offset++] : EOF;
+    } else {
+        r->ch = fgetc(r->file);
+        if (r->ch == EOF && ferror(r->file)) fail("source read failed");
+    }
 }
 static inline _Noreturn void read_error(Reader *r, const char *message) {
     fprintf(stderr, "%s:%zu: %s\n", source_filename, r->line, message);
@@ -609,10 +634,19 @@ static inline Value prim_string_eq(const Value *a) {
 }
 static inline Value prim_integerp(const Value *a) { return boolean(a[0].tag == INT); }
 static inline Value prim_end(const Value *a) { return boolean(a[0].tag == END); }
-static inline Value read_input(void) {
+static inline Reader *input_reader(void) {
     static Reader r = {.ch = ' ', .line = 1};
-    if (!r.file) r.file = stdin;
-    return read_form(&r, 0);
+    static unsigned char buffer[READER_BUFFER_SIZE];
+    if (!r.file) {
+        r.file = stdin;
+        struct stat info;
+        r.interactive = fstat(STDIN_FILENO, &info) != 0 || !S_ISREG(info.st_mode);
+        r.buffer = buffer;
+    }
+    return &r;
+}
+static inline Value read_input(void) {
+    return read_form(input_reader(), 0);
 }
 static inline Value prim_read(const Value *a) {
     (void)a;

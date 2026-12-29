@@ -1282,13 +1282,34 @@ FileResult nr_file_open(const char *path, int64_t mode, const char *signature) {
     return (FileResult){0, (uintptr_t)file};
 }
 FileResult nr_file_read(NativeFile *file, const char *signature) {
+    Reader *reader = file->stream == stdin ? input_reader() : NULL;
     size_t used = 0, capacity = 4096;
     char *text = malloc(capacity);
     if (!text) fail("out of memory");
     for (;;) {
         size_t available = capacity - used - 1;
         errno = 0;
-        size_t got = fread(text + used, 1, available, file->stream);
+        size_t got = 0;
+        if (reader && reader->offset < reader->size) {
+            got = reader->size - reader->offset;
+            if (got > available) got = available;
+            memcpy(text + used, reader->buffer + reader->offset, got);
+            reader->offset += got;
+        }
+        if (got < available && reader) {
+            while (got < available) {
+                ssize_t count = read_bytes(STDIN_FILENO, text + used + got, available - got);
+                if (count < 0) {
+                    int code = errno;
+                    free(text);
+                    return file_failure("read", code, signature);
+                }
+                if (count == 0) break;
+                got += (size_t)count;
+            }
+        } else if (got < available) {
+            got += fread(text + used + got, 1, available - got, file->stream);
+        }
         if (memchr(text + used, 0, got)) {
             free(text);
             return file_failure("read", EILSEQ, signature);

@@ -125,6 +125,32 @@ printf '%s\n' '(1 2)' | "$tmp/dynamic" > "$tmp/actual"
 printf '%s\n' '((1 2) (1 2))' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
+# A form can straddle a bulk-read boundary. Raw stdin reads must also
+# receive bytes already buffered by the form reader.
+cat > "$tmp/buffered-reader.norn" <<'NORN'
+(prin1 (read)) (terpri)
+(try (write (mut (standard-output)) (try (read (mut (standard-input))))))
+(prin1 (end-of-input-p (read))) (terpri)
+NORN
+./nornc "$tmp/buffered-reader.norn" -o "$tmp/buffered-reader.o"
+link_program "$tmp/buffered-reader.o" "$tmp/buffered-reader"
+python3 -c 'print(" " * 65534 + "(123 456) remaining text")' > "$tmp/reader-input"
+printf '(123 456)\nremaining text\nt\n' > "$tmp/expected"
+"$tmp/buffered-reader" < "$tmp/reader-input" > "$tmp/actual"
+cmp "$tmp/expected" "$tmp/actual"
+cat "$tmp/reader-input" | "$tmp/buffered-reader" > "$tmp/actual"
+cmp "$tmp/expected" "$tmp/actual"
+
+cat > "$tmp/interactive-reader.norn" <<'NORN'
+(emit '|first> |)
+(prin1 (read)) (terpri)
+(emit '|second> |)
+(prin1 (read)) (terpri)
+NORN
+./nornc "$tmp/interactive-reader.norn" -o "$tmp/interactive-reader.o"
+link_program "$tmp/interactive-reader.o" "$tmp/interactive-reader"
+python3 tests/interactive-reader.py "$tmp/interactive-reader"
+
 ./nornc -o "$tmp/runtime-type.o" <<'NORN'
 (defun add-one (x) (+ x 1))
 (add-one 'norn)
