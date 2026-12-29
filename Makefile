@@ -44,7 +44,7 @@ build/norn-runtime.o build/norn-driver.o: native_runtime.c $(norn_headers) | bui
 
 build/norn-driver.o: driver_flags = -DNORN_COMPILER_DRIVER
 
-.PHONY: all check check-word-abi check-debug bench clean
+.PHONY: all check check-word-abi check-debug bench bench-arena-rebuild profile-arena-rebuild clean
 all: nornc build/norn-runtime.o
 
 check: all check-word-abi
@@ -59,6 +59,12 @@ check-debug:
 
 bench: all
 	CC="$(CC)" python3 benchmarks/run.py --stage "$(or $(STAGE),Local run)"
+
+bench-arena-rebuild: all
+	CC="$(CC)" NORN_CC="$(CC)" NORN_ARCH="$(NORN_ARCH)" python3 benchmarks/audit/arena_rebuild.py
+
+profile-arena-rebuild: all
+	CC="$(CC)" NORN_CC="$(CC)" NORN_ARCH="$(NORN_ARCH)" python3 benchmarks/audit/profile_arena.py
 
 clean:
 	rm -f nornc build/norn_core_macros.h build/norn-seed build/norn-seed-emitter build/norn-seed-emitter.c \

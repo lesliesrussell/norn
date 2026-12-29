@@ -1,0 +1,62 @@
+# List-heavy compiler benchmark
+
+`make bench-arena-rebuild` builds the archived `8eb6b4f` compiler and
+rebuilds its source with the current compiler. It uses the byte-for-byte
+input from the previous audit, with the already-recorded `out` fix from
+`ce870e4`. The runner verifies the input SHA-256 and compares the complete
+IR from both executables before taking ten alternating front-end and IR
+samples. Neither measured process invokes Clang.
+
+Before this pass, there was no inferred borrowed calling convention for
+ordinary parameters. The compiler did borrow a held immutable typed
+list for a scalar `car` projection. Its ownership checker also marked a
+short list of intrinsic operand checks as loans. That marking by itself
+did not change the generated ABI. Array and file parameters already
+have explicit borrow and move modes. Last-use transfer of owned roots
+and single-owner typed-list `cdr` in tail arguments are also present.
+
+## Profile
+
+`make profile-arena-rebuild` instruments the rebuilt arena compiler's
+LLVM call sites and attributes runtime work to the Norn function that
+issued the call. It independently checks that the instrumented binary
+emits identical IR. The [counts and top 20 functions for each event](list-heavy-profile.txt)
+exclude nested repeats of the same event. Allocation counts cover managed
+heap allocations and new atom entries. The sampling executable attributes
+each CPU timer tick to a single category, preferring allocation or free
+over an enclosing boxing or ownership operation. Both builds run with
+the reference checks intact.
+
+The sample estimates below scale the exclusive CPU proportions by the
+prior matching 0.709 s run. They are estimates of time in the rebuilt
+binary, not differences measured independently against the arena
+binary. Arena execution also incurs some list access, allocation and
+boxing costs, and the instrumentation changes code layout. The
+maximum contribution to the 0.543 s gap from each category is therefore
+approximate.
+
+| Operation | Share of rebuilt CPU samples | Estimated time | Time as share of 0.543 s gap |
+| --- | ---: | ---: | ---: |
+| Retain | 9.5% | 67 ms | 12% |
+| Release | 38.2% | 271 ms | 50% |
+| Box | 9.7% | 69 ms | 13% |
+| Allocate | 3.9% | 28 ms | 5% |
+| Free | 0.1% | 1 ms | <1% |
+
+Boxing produced existing nil values, inline fixnums, interned symbols,
+and views of mixed lists. No allocations occurred inside the measured
+boxing operations. A general boxing call can still allocate for a wide
+integer without an existing box, a newly interned atom, or a
+location-bearing mixed-list view.
+
+## Matched optimizations
+
+| Change | Rebuilt front end and IR | Arena on the same run | Ratio |
+| --- | ---: | ---: | ---: |
+| Baseline | 0.719 s | 0.169 s | 4.26× |
+| Dispatch reference changes directly on the word tag | 0.537 s | 0.171 s | 3.13× |
+
+Direct retain and release now check the immediate tag and dispatch
+counted words without reading or reconstructing a `Value`. Integer
+boxing and boolean constants also bypass generic boxing. The same
+comparison input produced byte-identical IR.

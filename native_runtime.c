@@ -750,11 +750,34 @@ static Value prim_program_tree(const Value *args) {
     return result;
 }
 
-void nr_sexp_retain(Value *word) { retain_value(sexp_value(word)); }
-void nr_sexp_release(Value *word) { release_value(sexp_value(word)); }
+void nr_sexp_retain(Value *word) {
+    uintptr_t bits = (uintptr_t)word;
+    if (bits & INLINE_INTEGER_TAG) return;
+    switch (bits & 7) {
+    case WORD_PAIR_TAG:
+        nr_word_list_retain((struct WordPair *)(bits & ~(uintptr_t)7));
+        break;
+    case INTEGER_BOX_TAG: nr_integer_box_retain(word); break;
+    case STRING_BOX_TAG: nr_retain_string((const char *)word); break;
+    default: retain_value(*word); break;
+    }
+}
 
-Value *nr_nil(void) { return box(nil()); }
-Value *nr_integer(int64_t n) { return box(integer(n)); }
+void nr_sexp_release(Value *word) {
+    uintptr_t bits = (uintptr_t)word;
+    if (bits & INLINE_INTEGER_TAG) return;
+    switch (bits & 7) {
+    case WORD_PAIR_TAG:
+        nr_word_list_release((struct WordPair *)(bits & ~(uintptr_t)7));
+        break;
+    case INTEGER_BOX_TAG: nr_integer_box_release(word); break;
+    case STRING_BOX_TAG: nr_release_string((const char *)word); break;
+    default: release_value(*word); break;
+    }
+}
+
+Value *nr_nil(void) { return &static_nil; }
+Value *nr_integer(int64_t n) { return box_integer(n); }
 Value *nr_symbol(const char *s) { return box(symbol(s)); }
 Value *nr_string(const char *s) {
     if (checked_string_box(s)) return (Value *)s;
@@ -1461,7 +1484,7 @@ int64_t nr_unbox_boolean(Value *value) {
     if (decoded.tag == SYM && strcmp(decoded.as.symbol, "t") == 0) return 1;
     fail("expected a boolean");
 }
-Value *nr_boolean(int64_t value) { return box(boolean(value != 0)); }
+Value *nr_boolean(int64_t value) { return value ? &static_true : &static_nil; }
 _Noreturn void nr_overflow(void) { fail("integer overflow"); }
 _Noreturn void nr_uninitialized(void) { fail("global used before initialization"); }
 
