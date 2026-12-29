@@ -305,6 +305,16 @@ The standard error union is `(defunion io-error
 file succeeds with the empty string. File reads are text operations
 and report an I/O error for embedded NUL bytes.
 
+## Number tokens
+
+The source and data readers accept signed decimal 64-bit integers. An unescaped
+token that begins with an optional sign and a digit or a dot followed by a digit
+is rejected if it is not an integer. The diagnostic includes the input path,
+line, and complete token. Integer overflow has its own diagnostic. The names
+`1+`, `1-`, `+`, `-`, and `...` remain symbols. Escape a numeric-looking symbol
+with vertical bars, as in `|1.5|`. The symbol printer uses the same rule so the
+printed symbol can be read again.
+
 ## Typed data input
 
 The streaming operations `read-fixnum`, `read-string`, `enter-list`,

@@ -37,3 +37,8 @@ rejects(b"9" * 200000, b"integer out of range")
 rejects(b"\n(1 2", b"<stdin>:2: unterminated list")
 rejects(b"|abc\\", b"invalid symbol escape")
 rejects(b"hello\x01world", b"reserved control byte")
+
+succeeds(b"1+ 1- + - ... |1.5|", b"1+\n1-\n+\n-\n...\n|1.5|\n")
+for token in (b"1.5", b".5", b"-2.5", b"1/2", b"1e5", b"+.5", b"7x"):
+    rejects(b"\n" + token, b"<stdin>:2: unsupported number: " + token)
+rejects(b" " * 65534 + b"1e5", b"<stdin>:1: unsupported number: 1e5")

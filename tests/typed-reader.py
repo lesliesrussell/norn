@@ -21,7 +21,6 @@ for source, line, reason in [
     (b"", 1, b"unexpected-end"),
     (b"(\n9223372036854775808", 2, b"integer-out-of-range"),
     (b"(-9223372036854775809", 1, b"integer-out-of-range"),
-    (b"(7x", 1, b"expected-fixnum"),
     (b'(1 ("open', 1, b"invalid-string"),
     (b'(1 (12))', 1, b"expected-string"),
     (b'(1 ("ok" 2))', 1, b"expected-list-end"),
@@ -41,3 +40,12 @@ with tempfile.TemporaryDirectory() as directory:
     result = subprocess.run([program, path], capture_output=True, timeout=5)
     assert result.returncode == 0, result
     assert result.stdout == f'"{path}"\n4\nexpected-fixnum\n'.encode(), result
+
+result = invoke(b"(7x")
+assert result.returncode != 0 and b"<stdin>:1: unsupported number: 7x" in result.stderr, result
+
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "unsupported.data"
+    path.write_bytes(b"\n1/2\n")
+    result = subprocess.run([program, path], capture_output=True, timeout=5)
+    assert result.returncode != 0 and f"{path}:2: unsupported number: 1/2".encode() in result.stderr, result

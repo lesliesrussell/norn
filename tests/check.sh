@@ -235,6 +235,19 @@ NORN
 link_program "$tmp/reader-tokens.o" "$tmp/reader-tokens"
 python3 tests/reader-tokens.py "$tmp/reader-tokens"
 
+cat > "$tmp/unsupported-number.norn" <<'NORN'
+(defmacro unsupported-number ()
+  '1.5)
+NORN
+for compiler in ./nornc ./build/norn-seed; do
+    if "$compiler" "$tmp/unsupported-number.norn" > "$tmp/actual" 2> "$tmp/error"; then
+        echo 'expected unsupported number in macro source' >&2
+        exit 1
+    fi
+    grep -F 'unsupported-number.norn:2: unsupported number: 1.5' "$tmp/error" >/dev/null
+done
+
+
 ./nornc tests/typed-reader.norn -o "$tmp/typed-reader.o"
 link_program "$tmp/typed-reader.o" "$tmp/typed-reader"
 python3 tests/typed-reader.py "$tmp/typed-reader"

@@ -1609,6 +1609,9 @@ FileResult nr_data_read(NativeFile *file, uint64_t operation, const char *signat
                 int64_t value;
                 int kind = token_integer(token.text, token.length, &value);
                 if (kind > 0) word = (uint64_t)value;
+                else if (!reader->io_error && kind == 0 && number_prefix(token.text, token.length))
+                    unsupported_number(file->path ? string_text(file->path) : "<stdin>",
+                                       line, token.text, token.length);
                 else reason = kind < 0 ? "integer-out-of-range" : "expected-fixnum";
             }
             break;

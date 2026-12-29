@@ -257,12 +257,19 @@ static inline void whitespace(Reader *r) {
         } else break;
     }
 }
-static inline int integer_token(const char *token) {
-    const unsigned char *digits = (const unsigned char *)token;
-    if (*digits == '+' || *digits == '-') ++digits;
-    const unsigned char *end = digits;
-    while (isdigit(*end)) ++end;
-    return end != digits && *end == 0;
+static inline int number_prefix(const unsigned char *text, size_t length) {
+    if (length == 2 && text[0] == '1' && (text[1] == '+' || text[1] == '-'))
+        return 0;
+    size_t i = length && (text[0] == '+' || text[0] == '-');
+    if (i < length && text[i] == '.') ++i;
+    return i < length && text[i] >= '0' && text[i] <= '9';
+}
+static inline _Noreturn void unsupported_number(const char *path, size_t line,
+                                                const unsigned char *text, size_t length) {
+    fprintf(stderr, "%s:%zu: unsupported number: ", path, line);
+    fwrite(text, 1, length, stderr);
+    fputc('\n', stderr);
+    NORN_EXIT(1);
 }
 static const char *intern_symbol(const char *name);
 static const NornString *read_counted_string(const char *text);
@@ -341,6 +348,7 @@ static inline TokenSpan scan_buffered_atom(Reader *r) {
 
 static inline Value read_atom(Reader *r) {
     int escaped = r->ch == '|';
+    size_t line = r->line;
     size_t length = 0;
     const unsigned char *text = NULL;
     if (!escaped && r->buffer) {
@@ -371,6 +379,8 @@ static inline Value read_atom(Reader *r) {
     int integer_kind = escaped ? 0 : token_integer(text, length, &number);
     if (integer_kind < 0) read_error(r, "integer out of range");
     if (integer_kind) return integer(number);
+    if (!escaped && number_prefix(text, length))
+        unsupported_number(source_filename, line, text, length);
     return *interned_symbol_span(text, length, !escaped);
 }
 
@@ -467,7 +477,7 @@ static inline void print_symbol(const char *name) {
         printf("#:%s", name + 1);
         return;
     }
-    int escaped = !*name || integer_token(name) || strcmp(name, ".") == 0;
+    int escaped = !*name || number_prefix((const unsigned char *)name, strlen(name)) || strcmp(name, ".") == 0;
     for (const unsigned char *p = (const unsigned char *)name; *p && !escaped; ++p)
         escaped = delimiter(*p) || tolower(*p) != *p || *p == '\\';
     if (!escaped) {
