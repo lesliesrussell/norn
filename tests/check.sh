@@ -151,6 +151,16 @@ NORN
 link_program "$tmp/interactive-reader.o" "$tmp/interactive-reader"
 python3 tests/interactive-reader.py "$tmp/interactive-reader"
 
+cat > "$tmp/reader-tokens.norn" <<'NORN'
+(let* ((value (read)))
+  (loop while (null (end-of-input-p value)) do
+    (prin1 value) (terpri)
+    (setq value (read))))
+NORN
+./nornc "$tmp/reader-tokens.norn" -o "$tmp/reader-tokens.o"
+link_program "$tmp/reader-tokens.o" "$tmp/reader-tokens"
+python3 tests/reader-tokens.py "$tmp/reader-tokens"
+
 ./nornc -o "$tmp/runtime-type.o" <<'NORN'
 (defun add-one (x) (+ x 1))
 (add-one 'norn)

@@ -96,28 +96,40 @@ typedef struct AtomEntry AtomEntry;
 struct AtomEntry {
     AtomEntry *next;
     Value value;
+    size_t length;
     char text[];
 };
 static AtomEntry *symbol_table[ATOM_BUCKETS], *string_literals[ATOM_BUCKETS];
 static void register_managed_cleanup(void);
 
-static Value *interned_symbol(const char *name) {
+static Value *interned_symbol_span(const unsigned char *text, size_t length, int fold) {
     size_t hash = 0;
-    for (const unsigned char *byte = (const unsigned char *)name; *byte; ++byte)
-        hash = hash * 33 + *byte;
+    for (size_t i = 0; i < length; ++i)
+        hash = hash * 33 + (fold ? tolower(text[i]) : text[i]);
     AtomEntry **bucket = &symbol_table[hash % ATOM_BUCKETS];
-    for (AtomEntry *entry = *bucket; entry; entry = entry->next)
-        if (strcmp(entry->text, name) == 0) return &entry->value;
-    size_t size = strlen(name) + 1;
-    if (size > SIZE_MAX - sizeof(AtomEntry)) fail("symbol too long");
+    for (AtomEntry *entry = *bucket; entry; entry = entry->next) {
+        if (entry->length != length) continue;
+        size_t i = 0;
+        while (i < length && (unsigned char)entry->text[i] == (fold ? tolower(text[i]) : text[i]))
+            ++i;
+        if (i == length) return &entry->value;
+    }
+    if (length >= SIZE_MAX - sizeof(AtomEntry)) fail("symbol too long");
     register_managed_cleanup();
-    AtomEntry *entry = malloc(sizeof(*entry) + size);
+    AtomEntry *entry = malloc(sizeof(*entry) + length + 1);
     if (!entry) fail("out of memory");
-    memcpy(entry->text, name, size);
-    *entry = (AtomEntry){.next = *bucket, .value = {.tag = SYM, .as.symbol = entry->text}};
+    *entry = (AtomEntry){.next = *bucket, .value = {.tag = SYM, .as.symbol = entry->text},
+                         .length = length};
+    for (size_t i = 0; i < length; ++i)
+        entry->text[i] = (char)(fold ? tolower(text[i]) : text[i]);
+    entry->text[length] = 0;
     entry->value.integer_owner = &entry->value;
     *bucket = entry;
     return &entry->value;
+}
+
+static Value *interned_symbol(const char *name) {
+    return interned_symbol_span((const unsigned char *)name, strlen(name), 0);
 }
 
 static const char *intern_symbol(const char *name) { return interned_symbol(name)->as.symbol; }
@@ -1442,6 +1454,9 @@ void nr_store_reference_global(uint64_t *address, _Bool *ready, uint64_t value,
 }
 
 static void release_managed_storage(void) {
+    free(token_scratch);
+    token_scratch = NULL;
+    token_capacity = 0;
 #ifdef NORN_RC_DEBUG
     if (array_owners || live_objects[MANAGED_ARRAY] || live_objects[MANAGED_FILE])
         abort();
@@ -1484,6 +1499,9 @@ static void release_managed_storage(void) {
 }
 
 static _Noreturn void norn_exit(int status) {
+    free(token_scratch);
+    token_scratch = NULL;
+    token_capacity = 0;
     while (array_owners) nr_array_drop_owner(array_owners);
 #ifdef NORN_RC_DEBUG
     if (live_objects[MANAGED_ARRAY]) {

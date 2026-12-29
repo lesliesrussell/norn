@@ -255,6 +255,101 @@ static inline int integer_token(const char *token) {
 }
 static const char *intern_symbol(const char *name);
 static const char *read_counted_string(const char *text);
+static Value *interned_symbol_span(const unsigned char *text, size_t length, int fold);
+static unsigned char *token_scratch;
+static size_t token_capacity;
+
+static inline void append_token_bytes(size_t *length, const unsigned char *text, size_t size) {
+    if (size > SIZE_MAX - *length) fail("token too large");
+    size_t total = *length + size;
+    if (total > token_capacity) {
+        size_t capacity = token_capacity ? token_capacity : 128;
+        while (capacity < total) {
+            if (capacity > SIZE_MAX / 2) fail("token too large");
+            capacity *= 2;
+        }
+        unsigned char *larger = realloc(token_scratch, capacity);
+        if (!larger) fail("out of memory");
+        token_scratch = larger;
+        token_capacity = capacity;
+    }
+    if (size) memcpy(token_scratch + *length, text, size);
+    *length = total;
+}
+
+static inline int token_integer(const unsigned char *text, size_t length, int64_t *result) {
+    int negative = length && text[0] == '-';
+    size_t index = length && (negative || text[0] == '+');
+    if (index == length) return 0;
+    uint64_t value = 0;
+    uint64_t limit = (uint64_t)INT64_MAX + negative;
+    int overflow = 0;
+    for (; index < length; ++index) {
+        unsigned digit = (unsigned)text[index] - '0';
+        if (digit > 9) return 0;
+        if (value > limit / 10 || (value == limit / 10 && digit > limit % 10))
+            overflow = 1;
+        value = value * 10 + digit;
+    }
+    if (overflow) return -1;
+    *result = negative ? (value == limit ? INT64_MIN : -(int64_t)value) : (int64_t)value;
+    return 1;
+}
+
+static inline Value read_atom(Reader *r) {
+    int escaped = r->ch == '|';
+    size_t length = 0;
+    const unsigned char *text = NULL;
+    if (!escaped && r->buffer) {
+        for (;;) {
+            const unsigned char *start = r->buffer + r->offset - 1;
+            const unsigned char *end = r->buffer + r->size;
+            const unsigned char *stop = start;
+            while (stop != end && !delimiter(*stop)) {
+                if (*stop <= 1) read_error(r, "reserved control byte in source");
+                ++stop;
+            }
+            if (stop != end) {
+                r->offset = (size_t)(stop - r->buffer) + 1;
+                r->ch = *stop;
+                if (!length) {
+                    text = start;
+                    length = (size_t)(stop - start);
+                } else append_token_bytes(&length, start, (size_t)(stop - start));
+                break;
+            }
+            append_token_bytes(&length, start, (size_t)(stop - start));
+            r->offset = r->size;
+            advance(r);
+            if (delimiter(r->ch)) break;
+        }
+    } else {
+        if (escaped) advance(r);
+        while (escaped ? r->ch != '|' : !delimiter(r->ch)) {
+            if (r->ch == EOF || r->ch <= 1)
+                read_error(r, r->ch == EOF ? "unterminated escaped symbol" : "reserved control byte in source");
+            if (escaped && r->ch == '\\') {
+                advance(r);
+                if (r->ch == EOF || r->ch <= 1) read_error(r, "invalid symbol escape");
+            }
+            unsigned char byte = (unsigned char)r->ch;
+            append_token_bytes(&length, &byte, 1);
+            advance(r);
+        }
+        if (escaped) advance(r);
+    }
+    if (!text) text = token_scratch;
+    if (length == 3 && (escaped ? !memcmp(text, "nil", 3) :
+                       tolower(text[0]) == 'n' && tolower(text[1]) == 'i' && tolower(text[2]) == 'l'))
+        return nil();
+    if (!escaped && length == 1 && text[0] == '.') read_error(r, "dotted lists are unsupported");
+    int64_t number;
+    int integer_kind = escaped ? 0 : token_integer(text, length, &number);
+    if (integer_kind < 0) read_error(r, "integer out of range");
+    if (integer_kind) return integer(number);
+    return *interned_symbol_span(text, length, !escaped);
+}
+
 static inline Value read_form(Reader *r, unsigned depth) {
     if (depth > 1024) read_error(r, "source nesting too deep");
     whitespace(r);
@@ -334,60 +429,8 @@ static inline Value read_form(Reader *r, unsigned depth) {
         value.source_line = start_line;
         return value;
     }
-    int escaped = r->ch == '|';
-    if (escaped) advance(r);
-    size_t length = 0, capacity = 32;
-    char *token = malloc(capacity);
-    if (!token) fail("out of memory");
-    while (escaped ? r->ch != '|' : !delimiter(r->ch)) {
-        if (r->ch == EOF || r->ch == 0 || r->ch == 1) {
-            free(token);
-            read_error(r, r->ch == EOF ? "unterminated escaped symbol" : "reserved control byte in source");
-        }
-        if (length == capacity - 1) {
-            if (capacity > SIZE_MAX / 2) {
-                free(token);
-                fail("token too large");
-            }
-            capacity *= 2;
-            char *larger = realloc(token, capacity);
-            if (!larger) {
-                free(token);
-                fail("out of memory");
-            }
-            token = larger;
-        }
-        if (escaped && r->ch == '\\') {
-            advance(r);
-            if (r->ch == EOF || r->ch == 0 || r->ch == 1) {
-                free(token);
-                read_error(r, "invalid symbol escape");
-            }
-        }
-        token[length++] = (char)(escaped ? r->ch : tolower(r->ch));
-        advance(r);
-    }
-    token[length] = 0;
-    if (escaped) advance(r);
-    Value atom;
-    if (strcmp(token, "nil") == 0) atom = nil();
-    else if (escaped) atom = symbol(intern_symbol(token));
-    else if (strcmp(token, ".") == 0) {
-        free(token);
-        read_error(r, "dotted lists are unsupported");
-    }
-    else if (!integer_token(token)) atom = symbol(intern_symbol(token));
-    else {
-        errno = 0;
-        intmax_t n = strtoimax(token, NULL, 10);
-        if (errno == ERANGE || n < INT64_MIN || n > INT64_MAX) {
-            free(token);
-            read_error(r, "integer out of range");
-        }
-        atom = integer((int64_t)n);
-    }
+    Value atom = read_atom(r);
     atom.source_line = start_line;
-    free(token);
     return atom;
 }
 
