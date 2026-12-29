@@ -2390,6 +2390,23 @@
       (instruction '|, align 8|))
     (llvm-string-constants (to-sexp (checked-cdr strings)))))
 
+(defun llvm-static-string-pointers (strings)
+  (when strings
+    (out (list '|ptr @norn_string_| (checked-car (checked-car strings)) '|, |))
+    (llvm-static-string-pointers (to-sexp (checked-cdr strings)))))
+
+(defun llvm-register-static-strings (strings)
+  (when strings
+    (out (list '|@norn_static_strings = private constant [| (+ 1 (list-length strings)) '| x ptr] [|))
+    (llvm-static-string-pointers strings)
+    (instruction '|ptr null]|)
+    (instruction '|declare void @nr_register_static_strings(ptr)|)
+    (instruction '|define internal void @norn_register_literals() {|)
+    (instruction '|  call void @nr_register_static_strings(ptr @norn_static_strings)|)
+    (instruction '|  ret void|)
+    (instruction '|}|)
+    (instruction '|@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @norn_register_literals, ptr null }]|)))
+
 (defun llvm-overflow-op (op)
   (cond ((eql op '+) '|llvm.sadd.with.overflow.i64|)
         ((eql op '-) '|llvm.ssub.with.overflow.i64|)
@@ -4623,6 +4640,7 @@
     (instruction '|}|)
     (llvm-reachable-code definitions globals))
   (llvm-string-constants *llvm-strings*)
+  (llvm-register-static-strings *llvm-strings*)
   (llvm-literal-constants *llvm-literals*)
   (llvm-static-closure-constants *llvm-static-closures*)
   (llvm-signature-constants *llvm-signatures*)

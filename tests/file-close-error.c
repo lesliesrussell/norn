@@ -5,7 +5,7 @@
 void norn_entry(Env *env) { (void)env; }
 
 int main(void) {
-    const char *path = "/dev/null";
+    const NornString *path = static_string("/dev/null");
     FileResult opened = nr_file_open(path, 0, "R1:;");
     if (opened.status) return 1;
     NativeFile *file = (NativeFile *)(uintptr_t)opened.word;

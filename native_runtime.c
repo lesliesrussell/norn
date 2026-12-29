@@ -99,7 +99,7 @@ struct AtomEntry {
     AtomEntry *next;
     Value value;
     size_t length;
-    char text[];
+    _Alignas(8) char text[];
 };
 static AtomEntry *symbol_table[ATOM_BUCKETS], *string_literals[ATOM_BUCKETS];
 static void register_managed_cleanup(void);
@@ -136,7 +136,7 @@ static Value *interned_symbol(const char *name) {
 
 static const char *intern_symbol(const char *name) { return interned_symbol(name)->as.symbol; }
 
-static Value *constant_string_value(const char *text) {
+static Value *constant_string_value(const NornString *text) {
     AtomEntry **bucket = &string_literals[((uintptr_t)text >> 3) % ATOM_BUCKETS];
     for (AtomEntry *entry = *bucket; entry; entry = entry->next)
         if (entry->value.as.string == text) return &entry->value;
@@ -147,6 +147,27 @@ static Value *constant_string_value(const char *text) {
     entry->value.integer_owner = &entry->value;
     *bucket = entry;
     return &entry->value;
+}
+
+/* C text has no alignment contract. Intern a copy before forming a static word. */
+static const NornString *static_string(const char *text) {
+    const NornString *word = (const NornString *)intern_symbol(text);
+#ifdef NORN_RC_DEBUG
+    constant_string_value(word);
+#endif
+    return word;
+}
+
+/* Generated literals are emitted at eight-byte alignment by the compiler. */
+void nr_register_static_strings(const char *const *literals) {
+#ifdef NORN_RC_DEBUG
+    for (; *literals; ++literals) {
+        if ((uintptr_t)*literals & 7) fail("misaligned Norn string literal");
+        constant_string_value((const NornString *)*literals);
+    }
+#else
+    (void)literals;
+#endif
 }
 
 static void clear_atom_table(AtomEntry **table) {
@@ -324,27 +345,42 @@ static StringBox *string_boxes;
 size_t nr_live_string_boxes(void) { return live_string_boxes; }
 #endif
 
-static StringBox *checked_string_box(const char *word) {
+static StringBox *checked_string_box(const NornString *word) {
     StringBox *box = string_box_word(word);
 #ifdef NORN_RC_DEBUG
     if (box) {
         for (StringBox *live = string_boxes; live; live = live->next)
             if (live == box) return live;
-        fail("use of a released string");
+        fail("invalid Norn string: expected a live heap string");
     }
 #endif
     return box;
 }
 
-void nr_retain_string(const char *word) {
+static StringBox *checked_string_reference(const NornString *word) {
     StringBox *box = checked_string_box(word);
+#ifdef NORN_RC_DEBUG
+    if (word && !box) {
+        if (!((uintptr_t)word & 7)) {
+            size_t index = ((uintptr_t)word >> 3) % ATOM_BUCKETS;
+            for (AtomEntry *entry = string_literals[index]; entry; entry = entry->next)
+                if (entry->value.as.string == word) return NULL;
+        }
+        fail("invalid Norn string: expected a registered static string");
+    }
+#endif
+    return box;
+}
+
+void nr_retain_string(const NornString *word) {
+    StringBox *box = checked_string_reference(word);
     if (!box) return;
     if (box->references == SIZE_MAX) fail("string reference count overflow");
     ++box->references;
 }
 
-void nr_release_string(const char *word) {
-    StringBox *box = checked_string_box(word);
+void nr_release_string(const NornString *word) {
+    StringBox *box = checked_string_reference(word);
     if (!box || --box->references) return;
 #ifdef NORN_RC_DEBUG
     *box->previous = box->next;
@@ -353,7 +389,7 @@ void nr_release_string(const char *word) {
     free_managed(box);
 }
 
-static const char *read_counted_string(const char *text) {
+static const NornString *read_counted_string(const char *text) {
     size_t length = strlen(text) + 1;
     if (length > SIZE_MAX - sizeof(StringBox)) fail("string too long");
     register_managed_cleanup();
@@ -368,7 +404,7 @@ static const char *read_counted_string(const char *text) {
 #endif
     building_values->strings = box;
     memcpy(box->text, text, length);
-    return (const char *)((uintptr_t)box | STRING_BOX_TAG);
+    return (const NornString *)((uintptr_t)box | STRING_BOX_TAG);
 }
 
 static void check_strings(void) {
@@ -629,7 +665,7 @@ static void finish_building_values(ValueBuilder *builder) {
     while (builder->strings) {
         StringBox *box = builder->strings;
         builder->strings = box->build_next;
-        nr_release_string((const char *)((uintptr_t)box | STRING_BOX_TAG));
+        nr_release_string((const NornString *)((uintptr_t)box | STRING_BOX_TAG));
     }
 #ifdef NORN_C_BOOTSTRAP
     while (builder->environments) {
@@ -642,6 +678,19 @@ static void finish_building_values(ValueBuilder *builder) {
 
 static Value *typed_list_word(struct WordPair *list) {
     return list ? (Value *)((uintptr_t)list | WORD_PAIR_TAG) : &static_nil;
+}
+
+static void initialize_source_path(const char *filename) {
+    if (!filename) {
+        source_path_string = static_string("<stdin>");
+        return;
+    }
+    source_filename = filename;
+    ValueBuilder builder;
+    start_building_values(&builder);
+    source_path_string = read_counted_string(filename);
+    nr_retain_string(source_path_string);
+    finish_building_values(&builder);
 }
 
 static Value sexp_value(Value *word) {
@@ -658,7 +707,7 @@ static Value sexp_value(Value *word) {
             return (Value){.tag = PAIR, .as.pair = compact_pair(cell)};
         return (Value){.tag = TYPED_LIST, .as.typed_list = cell};
     }
-    if (checked_string_box((const char *)word)) return string((const char *)word);
+    if (checked_string_box((const NornString *)word)) return string((const NornString *)word);
     IntegerBox *box = integer_box(word);
     if (!box) return *word;
     Value value = integer(box->value);
@@ -779,7 +828,7 @@ void nr_sexp_retain(Value *word) {
         nr_word_list_retain((struct WordPair *)(bits & ~(uintptr_t)7));
         break;
     case INTEGER_BOX_TAG: nr_integer_box_retain(word); break;
-    case STRING_BOX_TAG: nr_retain_string((const char *)word); break;
+    case STRING_BOX_TAG: nr_retain_string((const NornString *)word); break;
     default: retain_value(*word); break;
     }
 }
@@ -792,7 +841,7 @@ void nr_sexp_release(Value *word) {
         nr_word_list_release((struct WordPair *)(bits & ~(uintptr_t)7));
         break;
     case INTEGER_BOX_TAG: nr_integer_box_release(word); break;
-    case STRING_BOX_TAG: nr_release_string((const char *)word); break;
+    case STRING_BOX_TAG: nr_release_string((const NornString *)word); break;
     default: release_value(*word); break;
     }
 }
@@ -800,11 +849,11 @@ void nr_sexp_release(Value *word) {
 Value *nr_nil(void) { return &static_nil; }
 Value *nr_integer(int64_t n) { return box_integer(n); }
 Value *nr_symbol(const char *s) { return box(symbol(s)); }
-Value *nr_string(const char *s) {
-    if (checked_string_box(s)) return (Value *)s;
+Value *nr_string(const NornString *s) {
+    if (checked_string_reference(s)) return (Value *)s;
     return box(string(s));
 }
-const char *nr_unbox_string(Value *value) {
+const NornString *nr_unbox_string(Value *value) {
     Value decoded = sexp_value(value);
     if (decoded.tag != STR) fail("expected a string");
     nr_retain_string(decoded.as.string);
@@ -817,9 +866,9 @@ const char *nr_unbox_symbol(Value *value) {
     return decoded.as.symbol;
 }
 int64_t nr_divide_integer(int64_t x, int64_t y) { return checked_divide(x, y); }
-int nr_string_equal(const char *left, const char *right) {
-    (void)checked_string_box(left);
-    (void)checked_string_box(right);
+int nr_string_equal(const NornString *left, const NornString *right) {
+    (void)checked_string_reference(left);
+    (void)checked_string_reference(right);
     return strcmp(string_text(left), string_text(right)) == 0;
 }
 Value *nr_box_symbol(const char *value) { return value ? nr_symbol(value) : nr_nil(); }
@@ -999,7 +1048,7 @@ static Value read_compact_list(Reader *r, unsigned depth) {
         if (r->ch == EOF) read_error(r, "unterminated list");
         Value *item = take_read_value(read_form(r, depth + 1));
         struct Pair *cell = make_mixed_pair(item, NULL);
-        if (last) last->tail = (struct WordPair *)cell;
+        if (last) last->tail = (struct WordPair *)(uintptr_t)cell;
         else head = cell;
         last = compact_cell(cell);
         whitespace(r);
@@ -1020,7 +1069,7 @@ static unsigned word_cell_kind(uint64_t element_type) {
         kind += 4;
         element_type /= WORD_TYPE_BASE;
     }
-    if (element_type < WORD_INT || element_type > WORD_STRING || kind + element_type - 1 > WORD_KIND_MASK)
+    if (element_type < WORD_INT || element_type > WORD_STRING || kind + element_type - 1 >= MIXED_CELL_KIND)
         fail("invalid typed list element type");
     return kind + (unsigned)element_type - 1;
 }
@@ -1157,7 +1206,7 @@ static void destroy_word_pair(struct WordPair *dead) {
         if (drop == WORD_LIST)
             queue_dead_list(&pending_lists, (struct WordPair *)(uintptr_t)dead->head);
         else if (drop == WORD_STRING)
-            nr_release_string((const char *)(uintptr_t)dead->head);
+            nr_release_string((const NornString *)(uintptr_t)dead->head);
     }
     recycle_word_cell(dead);
 }
@@ -1171,7 +1220,7 @@ struct WordPair *nr_take_word_cdr(struct WordPair *list) {
     if (list->metadata < 2 * WORD_REFERENCE) {
         unsigned kind = list->metadata & WORD_KIND_MASK;
         if (kind >= 4) nr_word_list_release((struct WordPair *)(uintptr_t)list->head);
-        else if (kind + 1 == WORD_STRING) nr_release_string((const char *)(uintptr_t)list->head);
+        else if (kind + 1 == WORD_STRING) nr_release_string((const NornString *)(uintptr_t)list->head);
         recycle_word_cell(list);
     } else {
         nr_word_list_retain(tail);
@@ -1249,7 +1298,7 @@ static void release_global_reference(uint64_t value, int kind) {
     case 0: nr_sexp_release((Value *)(uintptr_t)value); break;
     case 1: nr_word_list_release((struct WordPair *)(uintptr_t)value); break;
     case 2: nr_closure_release((struct Function *)(uintptr_t)value); break;
-    case 3: nr_release_string((const char *)(uintptr_t)value); break;
+    case 3: nr_release_string((const NornString *)(uintptr_t)value); break;
     case 4: nr_mixed_list_release((struct Pair *)(uintptr_t)value); break;
     case 5: nr_record_release((NativeRecord *)(uintptr_t)value); break;
     }
@@ -1272,7 +1321,7 @@ static ArrayOwner *array_owners;
 
 typedef struct NativeFile {
     FILE *stream;
-    const char *path;
+    const NornString *path;
     Reader reader;
     int readable;
 } NativeFile;
@@ -1297,7 +1346,7 @@ static void retain_array_element(uint64_t value, int kind) {
     case 0: nr_sexp_retain((Value *)(uintptr_t)value); break;
     case 1: nr_word_list_retain((struct WordPair *)(uintptr_t)value); break;
     case 2: nr_closure_retain((struct Function *)(uintptr_t)value); break;
-    case 3: nr_retain_string((const char *)(uintptr_t)value); break;
+    case 3: nr_retain_string((const NornString *)(uintptr_t)value); break;
     case 4: nr_mixed_list_retain((struct Pair *)(uintptr_t)value); break;
     case 5: nr_record_retain((NativeRecord *)(uintptr_t)value); break;
     }
@@ -1392,7 +1441,7 @@ static void print_record(const NativeRecord *record) {
         case 1: if (word) print_value((Value){.tag = TYPED_LIST, .as.typed_list = (struct WordPair *)(uintptr_t)word});
                 else print_value(nil()); break;
         case 2: fputs("<fn>", stdout); break;
-        case 3: print_value(string((const char *)(uintptr_t)word)); break;
+        case 3: print_value(string((const NornString *)(uintptr_t)word)); break;
         case 4: print_value(list_as_sexp((struct Pair *)(uintptr_t)word)); break;
         case 5: print_record((NativeRecord *)(uintptr_t)word); break;
         }
@@ -1408,7 +1457,7 @@ static FileResult file_failure(const char *operation, int code, const char *sign
     NativeRecord *error = nr_record_new("io-error", "io-failure", signature, 2, fields);
     return (FileResult){1, (uintptr_t)error};
 }
-FileResult nr_file_open(const char *path, int64_t mode, const char *signature) {
+FileResult nr_file_open(const NornString *path, int64_t mode, const char *signature) {
     register_managed_cleanup();
     NativeFile *file = allocate_managed(sizeof(*file), MANAGED_FILE);
     *file = (NativeFile){.stream = fopen(string_text(path), mode == 1 ? "wb" : mode == 2 ? "ab" : "rb"),
@@ -1475,13 +1524,13 @@ FileResult nr_file_read(NativeFile *file, const char *signature) {
     text[used] = 0;
     ValueBuilder builder;
     start_building_values(&builder);
-    const char *value = read_counted_string(text);
+    const NornString *value = read_counted_string(text);
     free(text);
     nr_retain_string(value);
     finish_building_values(&builder);
     return (FileResult){0, (uintptr_t)value};
 }
-FileResult nr_file_write(NativeFile *file, const char *value, const char *signature) {
+FileResult nr_file_write(NativeFile *file, const NornString *value, const char *signature) {
     const char *text = string_text(value);
     size_t length = strlen(text);
     errno = 0;
@@ -1521,12 +1570,10 @@ static Reader *typed_data_reader(NativeFile *file) {
     return reader;
 }
 
-_Alignas(8) static const char data_stdin_path[] = "<stdin>";
-_Alignas(8) static const char data_stdout_path[] = "<stdout>";
-
 static FileResult data_failure(NativeFile *file, size_t line, const char *reason,
                                const char *signature) {
-    const char *path = file->path ? file->path : file->stream == stdin ? data_stdin_path : data_stdout_path;
+    const NornString *path = file->path;
+    if (!path) path = static_string(file->stream == stdin ? "<stdin>" : "<stdout>");
     nr_retain_string(path);
     RecordField fields[] = {
         {"file", 3, (uintptr_t)path},
@@ -1612,7 +1659,7 @@ FileResult nr_data_read(NativeFile *file, uint64_t operation, const char *signat
         append_token_bytes(&string_length, &terminator, 1);
         ValueBuilder builder;
         start_building_values(&builder);
-        const char *text = read_counted_string((const char *)token_scratch);
+        const NornString *text = read_counted_string((const char *)token_scratch);
         nr_retain_string(text);
         finish_building_values(&builder);
         word = (uintptr_t)text;
@@ -1625,7 +1672,7 @@ struct WordPair *nr_command_line_arguments(void) {
     start_building_values(&builder);
     struct WordPair *args = NULL;
     for (int i = program_argc - 1; i > 0; --i) {
-        const char *word = read_counted_string(program_argv[i]);
+        const NornString *word = read_counted_string(program_argv[i]);
         nr_retain_string(word);
         args = nr_word_cons((uintptr_t)word, args, WORD_STRING);
     }
@@ -1713,6 +1760,8 @@ static void release_managed_storage(void) {
     check_closures();
     check_lists();
     release_integer_storage();
+    nr_release_string(source_path_string);
+    source_path_string = NULL;
     check_strings();
     check_word_cells();
     clear_atom_table(symbol_table);
@@ -1767,6 +1816,7 @@ static _Noreturn void norn_exit(int status) {
 #ifdef NORN_RC_DEBUG
     string_boxes = NULL;
 #endif
+    source_path_string = NULL;
 
 #ifdef NORN_COMPILER_DRIVER
     remove_temps();
@@ -1933,7 +1983,7 @@ static void destroy_closure(struct Function *dead) {
         case CAPTURE_SEXP: nr_sexp_release((Value *)(uintptr_t)word); break;
         case CAPTURE_LIST: nr_word_list_release((struct WordPair *)(uintptr_t)word); break;
         case CAPTURE_FUNCTION: queue_dead_closure(&pending_closures, (struct Function *)(uintptr_t)word); break;
-        case CAPTURE_STRING: nr_release_string((const char *)(uintptr_t)word); break;
+        case CAPTURE_STRING: nr_release_string((const NornString *)(uintptr_t)word); break;
         case CAPTURE_CELL: nr_word_cell_release((WordCell *)(uintptr_t)word); break;
         case CAPTURE_MIXED_LIST: nr_mixed_list_release((struct Pair *)(uintptr_t)word); break;
         case CAPTURE_RECORD: nr_record_release((NativeRecord *)(uintptr_t)word); break;
@@ -2181,12 +2231,12 @@ int main(int argc, char **argv) {
         else fail("usage: nornc [input|-] [-o executable|object.o]");
     }
     if (input && strcmp(input, "-") != 0) {
-        source_filename = input;
         if (!freopen(input, "rb", stdin)) {
             perror(input);
             return 1;
         }
     }
+    initialize_source_path(input && strcmp(input, "-") != 0 ? input : NULL);
     if (!output) {
         norn_entry(NULL);
         if (fflush(stdout) == EOF) fail("output write failed");
@@ -2248,6 +2298,7 @@ int main(int argc, char **argv) {
 int main(int argc, char **argv) {
     program_argc = argc;
     program_argv = argv;
+    initialize_source_path(NULL);
     norn_entry(NULL);
     if (fflush(stdout) == EOF) fail("output write failed");
     release_managed_storage();

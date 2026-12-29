@@ -162,9 +162,9 @@ static Expr quoted(Value v) {
     }
     Expr e = start(literal_type(v));
     if (v.tag == STR) {
-        fputs("_Alignas(8) static const char text[] = ", stdout);
+        fputs("return string(static_string(", stdout);
         c_string(string_text(v.as.string));
-        puts("; return string(text);");
+        puts("));");
         return finish(e);
     }
     fputs("return ", stdout);
@@ -207,6 +207,17 @@ static Expr function_reference(const char *name) {
     return finish(e);
 }
 
+/* The seed keeps captured environments alive until the build ends.
+   Bindings in scopes that cannot create a closure can use the C frame. */
+static int can_capture_environment(Value form) {
+    while (form.tag == PAIR) {
+        Value head = first(form);
+        if (named(head, "lambda") || can_capture_environment(head)) return 1;
+        form = rest(form);
+    }
+    return 0;
+}
+
 static Expr compile_fn(Value args, Binding *locals) {
     if (args.tag != PAIR) compile_error("lambda expects a parameter list", NULL);
     Value params = first(args);
@@ -225,9 +236,16 @@ static Expr compile_fn(Value args, Binding *locals) {
     Expr body = compile_progn(body_forms, scope);
     type.result = body.type.mask;
     printf("static Value body%d(Env *env, const Value *args) { (void)args;\n", body.id);
+    int heap_bindings = can_capture_environment(body_forms);
     int index = type.arity;
-    for (Binding *b = scope; b != locals; b = b->next)
-        printf("env = bind(env, %d, args[%d]);\n", b->id, --index);
+    for (Binding *b = scope; b != locals; b = b->next) {
+        --index;
+        if (heap_bindings)
+            printf("env = bind(env, %d, args[%d]);\n", b->id, index);
+        else
+            printf("Env local%d = {.id = %d, .value = args[%d], .outer = env}; env = &local%d;\n",
+                   b->id, b->id, index, b->id);
+    }
     printf("return e%d(env);\n}\n", body.id);
     Expr e = start(type);
     printf("return closure(%d, body%d, env);\n", type.arity, body.id);
@@ -247,6 +265,7 @@ static Expr compile_let(Value args, Binding *locals) {
     if (bindings.tag != NIL && bindings.tag != PAIR)
         compile_error("let* expects a binding list", NULL);
     int n = length(bindings);
+    int heap_bindings = can_capture_environment(args);
     typedef struct { int id; Expr initializer; } Init;
     Init *inits = n ? bootstrap_record((size_t)n * sizeof(*inits)) : NULL;
     Binding *scope = locals;
@@ -265,8 +284,14 @@ static Expr compile_let(Value args, Binding *locals) {
     }
     Expr body = compile_progn(rest(args), scope);
     Expr e = start(body.type);
-    for (int i = 0; i < n; ++i)
-        printf("env = bind(env, %d, e%d(env));\n", inits[i].id, inits[i].initializer.id);
+    for (int i = 0; i < n; ++i) {
+        int id = inits[i].id, initializer = inits[i].initializer.id;
+        if (heap_bindings)
+            printf("env = bind(env, %d, e%d(env));\n", id, initializer);
+        else
+            printf("Env local%d = {.id = %d, .value = e%d(env), .outer = env}; env = &local%d;\n",
+                   id, id, initializer, id);
+    }
     printf("return e%d(env);\n", body.id);
     free_managed(inits);
     free_bindings(scope, locals);
@@ -472,7 +497,7 @@ int main(int argc, char **argv) {
     if (argc > 2) fail("usage: nornc [source.norn]");
     FILE *input = argc == 2 && strcmp(argv[1], "-") != 0 ? fopen(argv[1], "rb") : stdin;
     if (!input) { perror(argv[1]); return 1; }
-    if (input != stdin) source_filename = argv[1];
+    initialize_source_path(input != stdin ? argv[1] : NULL);
     ValueBuilder builder;
     start_building_values(&builder);
     Reader reader = {.file = input, .ch = ' ', .line = 1};
@@ -519,7 +544,7 @@ int main(int argc, char **argv) {
             else form->code.id = -1;
         }
     }
-    puts("int main(void) {\nValueBuilder builder;\nstart_building_values(&builder);");
+    puts("int main(void) {\ninitialize_source_path(NULL);\nValueBuilder builder;\nstart_building_values(&builder);");
     for (Form *form = forms; form; form = form->next) {
         if (form->code.id < 0) {
             /* Refer to the slot even when a declaration has no initializer. */

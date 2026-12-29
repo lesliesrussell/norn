@@ -1,0 +1,46 @@
+(declaim
+  (ftype (function (sexp sexp) sexp) prepend-mixed slow-copy)
+  (ftype (function (sexp) sexp) observe)
+  (ftype (function (fixnum) fixnum) trials))
+
+(defun prepend-mixed (prefix tail)
+  (if (consp prefix)
+      (to-sexp (cons (car prefix)
+                     (sexp-list-view (prepend-mixed (to-sexp (cdr prefix)) tail))))
+      tail))
+
+; Copy one element at a time with the generic list interface.
+(defun slow-copy (input tail)
+  (if (consp input)
+      (slow-copy (to-sexp (cdr input))
+                 (to-sexp (cons (car input) (sexp-list-view tail))))
+      tail))
+
+(defun observe (input)
+  (let* ((converted (checked-list (list-of fixnum) input))
+         (reference (slow-copy (slow-copy input (to-sexp nil)) (to-sexp nil)))
+         (prefix (match input
+                   ((cons (var first) (cons (var second) _))
+                    (to-sexp (list first second)))
+                   ((cons (var first) _) (to-sexp (list first)))
+                   (_ (to-sexp nil)))))
+    (unless (equal (to-sexp converted) reference) (error '|generic copy disagrees|))
+    (to-sexp (list (to-sexp converted) prefix))))
+
+(defun trials (remaining)
+  (if (= remaining 0) 0
+      (let* ((prefix (read))
+             (other-prefix (read))
+             (tail (to-sexp (checked-list (list-of fixnum) (read))))
+             (shared (prepend-mixed prefix tail))
+             (nested (prepend-mixed other-prefix shared))
+             (alias (prepend-mixed other-prefix tail))
+             (expected (read)))
+        (prin1 (observe nested)) (terpri)
+        (prin1 (observe alias)) (terpri)
+        (prin1 (observe shared)) (terpri)
+        (prin1 (observe expected)) (terpri)
+        (trials (- remaining 1)))))
+
+(let* ((count (checked-list (list-of fixnum) (read))))
+  (trials (car count)))

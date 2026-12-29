@@ -174,6 +174,17 @@ python3 tests/reader-tokens.py "$tmp/reader-tokens"
 ./nornc tests/typed-reader.norn -o "$tmp/typed-reader.o"
 link_program "$tmp/typed-reader.o" "$tmp/typed-reader"
 python3 tests/typed-reader.py "$tmp/typed-reader"
+
+"$NORN_CC" -arch "$NORN_ARCH" -O2 -std=c17 -DNORN_RC_DEBUG -I. -Ibuild \
+    tests/string-alignment.c -o "$tmp/string-alignment"
+"$tmp/string-alignment"
+for offset in 0 1 2 3 4 5 6 7 released; do
+    if "$tmp/string-alignment" "$offset" >"$tmp/actual" 2>"$tmp/error"; then
+        echo 'invalid string was accepted' >&2
+        exit 1
+    fi
+    grep -F 'invalid Norn string: expected a' "$tmp/error" >/dev/null
+done
 reject 'unhandled file operation. Use try or handle' <<'NORN'
 (read-fixnum (mut (standard-input)))
 NORN
@@ -612,6 +623,10 @@ cat > "$tmp/shared-typed-tail.norn" <<'NORN'
 NORN
 printf '%s\n' '(1 2 3)' > "$tmp/expected"
 check_program "$tmp/shared-typed-tail.norn"
+
+./nornc tests/shared-list-random.norn -o "$tmp/shared-list-random.o"
+link_program "$tmp/shared-list-random.o" "$tmp/shared-list-random"
+python3 tests/shared-list-random.py "$tmp/shared-list-random"
 
 reject 'return type does not match ftype' <<'NORN'
 (declaim (ftype (function (sexp) fixnum) unchecked))

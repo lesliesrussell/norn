@@ -18,6 +18,7 @@
 #endif
 
 static const char *source_filename = "<stdin>";
+static const struct NornString *source_path_string;
 static size_t source_line;
 static const char *source_function;
 static int evaluating_macro;
@@ -42,7 +43,7 @@ struct Value {
     union {
         int64_t integer;
         const char *symbol;
-        const char *string;
+        const struct NornString *string;
         struct Pair *pair;
         struct WordPair *typed_list;
         struct Function *function;
@@ -96,6 +97,7 @@ struct Env { int id; Value value; Env *outer, *temporary_next; };
 static inline Value nil(void) { return (Value){.tag = NIL}; }
 static inline Value integer(int64_t n) { return (Value){.tag = INT, .as.integer = n}; }
 static inline Value symbol(const char *s) { return (Value){.tag = SYM, .as.symbol = s}; }
+typedef struct NornString NornString;
 enum { STRING_BOX_TAG = 4 };
 typedef struct StringBox StringBox;
 struct StringBox {
@@ -106,16 +108,16 @@ struct StringBox {
     StringBox *build_next;
     char text[];
 };
-static inline StringBox *string_box_word(const char *word) {
+static inline StringBox *string_box_word(const NornString *word) {
     uintptr_t bits = (uintptr_t)word;
     return (bits & 7) == STRING_BOX_TAG ? (StringBox *)(bits & ~(uintptr_t)7) : NULL;
 }
-static inline const char *string_text(const char *word) {
+static inline const char *string_text(const NornString *word) {
     StringBox *box = string_box_word(word);
     if (box) return box->text;
-    return word;
+    return (const char *)word;
 }
-static inline Value string(const char *s) { return (Value){.tag = STR, .as.string = s}; }
+static inline Value string(const NornString *s) { return (Value){.tag = STR, .as.string = s}; }
 static struct Pair *new_interpreted_pair(void);
 static inline Value cons(Value first, Value rest) {
     if (rest.tag != NIL && rest.tag != PAIR && rest.tag != TYPED_LIST) fail("cons expects a list tail");
@@ -171,7 +173,7 @@ static inline Value unpack_word(uint64_t bits, uint64_t type) {
     case WORD_INT: return integer((int64_t)bits);
     case WORD_BOOL: return boolean(bits != 0);
     case WORD_SYMBOL: return bits ? symbol((const char *)(uintptr_t)bits) : nil();
-    case WORD_STRING: return string((const char *)(uintptr_t)bits);
+    case WORD_STRING: return string((const NornString *)(uintptr_t)bits);
     case WORD_LIST: return typed_list((struct WordPair *)(uintptr_t)bits, type / WORD_TYPE_BASE);
     default: fail("invalid word type");
     }
@@ -263,7 +265,7 @@ static inline int integer_token(const char *token) {
     return end != digits && *end == 0;
 }
 static const char *intern_symbol(const char *name);
-static const char *read_counted_string(const char *text);
+static const NornString *read_counted_string(const char *text);
 static Value *interned_symbol_span(const unsigned char *text, size_t length, int fold);
 static unsigned char *token_scratch;
 static size_t token_capacity;
@@ -308,6 +310,8 @@ static inline int token_integer(const unsigned char *text, size_t length, int64_
 typedef struct { const unsigned char *text; size_t length; } TokenSpan;
 
 static inline TokenSpan scan_buffered_atom(Reader *r) {
+    if (!r->buffer || !r->offset || r->offset > r->size || r->size > READER_BUFFER_SIZE)
+        read_error(r, "invalid buffered atom position");
     size_t length = 0;
     const unsigned char *text = NULL;
     for (;;) {
@@ -673,7 +677,7 @@ static inline Value prim_syntax_origin(const Value *a) {
 
 static inline Value prim_source_path(const Value *args) {
     (void)args;
-    return string(source_filename);
+    return string(source_path_string);
 }
 static inline Value prim_source_form_line(const Value *args) {
     return integer((int64_t)(args[0].source_line ? args[0].source_line : source_line));
