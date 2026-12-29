@@ -64,6 +64,16 @@ check_program tests/common-lisp.norn
 printf '%s\n' '(t t ((1 2) (1 2)) (1 2) 1 (1 2))' '((3) (1 2) (1 2))' > "$tmp/expected"
 check_program tests/shared-lists.norn
 
+./nornc tests/borrowed-parameters.norn > "$tmp/borrowed-parameters.ll"
+grep -F 'musttail call tailcc i64 @norn_borrowed_0(' "$tmp/borrowed-parameters.ll" >/dev/null
+grep -F 'musttail call tailcc i64 @norn_borrowed_1(' "$tmp/borrowed-parameters.ll" >/dev/null
+grep -F 'ptr @norn_function_2' "$tmp/borrowed-parameters.ll" >/dev/null
+./nornc tests/borrowed-parameters.norn -o "$tmp/borrowed-parameters.o"
+link_program "$tmp/borrowed-parameters.o" "$tmp/borrowed-parameters"
+(ulimit -s 256; "$tmp/borrowed-parameters") > "$tmp/actual"
+printf '%s\n' '(first first last first)' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
 reject 'expected a binding name' <<'NORN'
 (let* ((xs (list 1))) (setf (car xs) 2))
 NORN

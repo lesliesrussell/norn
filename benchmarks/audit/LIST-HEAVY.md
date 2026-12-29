@@ -79,3 +79,14 @@ held `sexp` operand directly.
 
 This brought rebuilt IR time to **0.324 s** versus **0.169 s**
 for the arena binary, or **1.92×**, with byte-identical IR.
+
+Direct calls now have an inferred borrowed variant. The analysis starts
+with counted parameters and removes candidates whose value can escape,
+be modified or be captured. It repeats until recursive and mutually
+recursive calls agree. Function values still point to the owned entry.
+A borrowed tail call only uses a loan already held outside the current
+frame. Calls needing to transfer ownership use the owned entry.
+
+In ten interleaved runs the borrowed variant measured **0.289 s** versus
+**0.327 s** with intrinsic borrowing alone and **0.168 s** for the arena
+compiler. That is a 12% improvement to **1.72×**, with byte-identical IR.
