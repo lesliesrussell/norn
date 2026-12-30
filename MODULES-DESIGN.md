@@ -8,6 +8,7 @@ accepts a single source file.
 ```text
 my-project/
   norn.project
+  norn.lock
   src/
     main.norn
     modules/
@@ -48,9 +49,9 @@ A package may explicitly publish a shorter path such as `standard:json`.
 That mapping is part of its public interface. The loader never searches a
 package's libraries for a module with the right short name.
 
-## Project root and dependencies
+## Project root, manifest, and lockfile
 
-`norn.project` contains declarative Norn data:
+`norn.project` is the manifest. It contains declarative Lisp data:
 
 ```lisp
 (project my-project
@@ -62,10 +63,21 @@ the entry file's directory and walking upward. The directory containing
 that file is the project root. External imports resolve under its
 `packages/` directory, and a package must be declared before the project
 can import it. A vendored directory alone does not declare a dependency.
-The first implementation reads the project file as data and uses the
-packages already on disk. It does not evaluate project code, fetch
-packages, or resolve versions. Standalone files without module
-declarations still compile without a project file.
+The manifest declares direct dependencies, their sources, and acceptable
+versions. A package may also declare its public short module paths in its
+manifest. A dependency's manifest declares what that dependency needs.
+The root project's `norn.lock` records the complete graph used by the build,
+including transitive dependencies. Each resolved package has an exact source
+identity and a content digest. Both files are committed. Package tooling
+updates the lockfile through an explicit operation.
+
+`nornc` checks the manifest and lockfile against the dependency tree under
+`packages/`. It reports a missing package, a stale lockfile, or content
+that differs from the locked digest. Compilation never fetches packages,
+selects versions, evaluates manifest code, or rewrites the lockfile.
+The first implementation can use checked-in dependencies and a lockfile
+without a registry. Standalone files without module declarations still
+compile without a project file.
 
 ## Imports and exports
 
@@ -140,14 +152,16 @@ collisions, file and line diagnostics, repeated imports, initialization
 order, re-exported type identity, and the single-file workflow. Verify
 that a vendored library resolves its own local modules, that undeclared
 dependencies fail even if present on disk, and that changing the working
-directory does not change the project root. Run the regular and sanitizer suites
+directory does not change the project root. Cover a valid locked dependency
+graph, stale manifests, missing packages, and content digest mismatches. Run the regular and sanitizer suites
 serially before merging `feature/modules`.
 
 ## Questions to settle in the design
 
-- The exact representation of public short module paths in the package
-  interface.
+- The manifest and lockfile forms for sources, versions, digests, and
+  public short module paths.
+- The declaration and lockfile behavior for explicit local overrides.
 
 A binary library ABI, registry protocol, and automatic dependency fetching
 are outside the first compiler implementation. The first milestone should
-work with dependencies already present under `packages/`.
+work with locked dependencies already present under `packages/`.
