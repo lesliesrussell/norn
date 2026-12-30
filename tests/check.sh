@@ -263,6 +263,40 @@ NORN
 reject_module_graph 'src/modules/report.norn:3:'
 
 
+# Imported macros resolve literal references where they were defined.
+cat > "$tmp/modules/src/modules/report.norn" <<'NORN'
+(export wrap build-call checked)
+(defun helper (x) (+ x 10))
+(defun syntax-helper (x) (list 'helper x))
+(defmacro hidden (x) `(helper ,x))
+(defmacro wrap (x) `(hidden ,x))
+(defmacro build-call (x) (syntax-helper x))
+(defmacro checked (x) (macro-error x '|invalid report macro input|))
+NORN
+cat > "$tmp/modules/src/main.norn" <<'NORN'
+(import (local report) :as report :only (build-call))
+(defun helper (x) (+ x 1))
+(defun cons (head tail) (error 'unexpected-caller-cons))
+(prin1 (list (report:wrap (helper 5)) (build-call (helper 2)) 'helper))
+(terpri)
+NORN
+./nornc "$tmp/modules/src/main.norn" -o "$tmp/local-module-macros"
+"$tmp/local-module-macros" > "$tmp/modules/actual"
+printf '%s\n' '(16 13 helper)' > "$tmp/modules/expected"
+cmp "$tmp/modules/expected" "$tmp/modules/actual"
+
+printf '%s\n' '(report:hidden 42)' >> "$tmp/modules/src/main.norn"
+reject_module_graph 'src/main.norn:6: module report does not export hidden'
+
+cat > "$tmp/modules/src/main.norn" <<'NORN'
+(import (local report) :as report)
+(report:checked 42)
+NORN
+reject_module_graph 'src/main.norn:2: invalid report macro input'
+grep -F 'src/main.norn:2: note: macro called here' "$tmp/error" >/dev/null
+grep -F 'src/modules/report.norn:7: note: macro defined here' "$tmp/error" >/dev/null
+
+
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"
 test "$(./nornc --version)" = "nornc $version"

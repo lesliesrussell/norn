@@ -86,6 +86,7 @@ static inline _Noreturn void macro_fail(Value form, const char *message, const c
     SourceLocation location = source_location(form_line(form));
     fprintf(stderr, "%s:%zu: %s\nhelp: %s\n", location.path,
             location.line, message, hint);
+    describe_module_macro_expansion();
     NORN_EXIT(1);
 }
 static inline const char *eval_name(Value name) {
@@ -276,7 +277,23 @@ static inline Value eval_apply(Value function, Value args) {
 #ifndef NORN_ARCHIVED_MACROS
 static EvalDefinition *eval_library_function(Value name, MacroContext *context);
 #endif
+#ifdef NORN_COMPILER_DRIVER
+static Value resolve_module_function(Value form, Value name);
+static void check_module_expanded_form(Value form);
+
+static Value resolve_module_call(Value form) {
+    if (form.tag != PAIR) return form;
+    Value op = first(form);
+    Value resolved = resolve_module_function(form, op);
+    return op.tag != SYM || resolved.as.symbol == op.as.symbol
+        ? form : at_line(cons(resolved, rest(form)), form_line(form));
+}
+#endif
+
 static inline Value eval_function(Value name, EvalBinding *env, MacroContext *context) {
+#ifdef NORN_COMPILER_DRIVER
+    name = resolve_module_function(name, name);
+#endif
     if (starts(name, "lambda")) return eval_closure(rest(name), env, context);
     if (name.tag != SYM)
         macro_fail(name, "invalid macro helper function", "use a function name or a lambda");
@@ -548,6 +565,9 @@ static Value eval_form(Value form, EvalBinding *env, MacroContext *context) {
 
 static Value macroexpand_in(Value form, MacroContext *context) {
     while (form.tag == PAIR && first(form).tag == SYM) {
+#ifdef NORN_COMPILER_DRIVER
+        form = resolve_module_call(form);
+#endif
         EvalDefinition *macro = find_definition(context->macros, first(form).as.symbol);
         if (!macro) break;
         if (++context->expansions > 100000)
@@ -559,7 +579,14 @@ static Value macroexpand_in(Value form, MacroContext *context) {
         int previous_evaluation = evaluating_macro;
         active_macros = context;
         evaluating_macro = 1;
+#ifdef NORN_COMPILER_DRIVER
+        MacroExpansionSite expansion = {location, form_line(macro->form), module_macro_expansion};
+        if (expansion.definition >> 32) module_macro_expansion = &expansion;
+#endif
         form = at_line(eval_apply(macro->value, rest(form)), location);
+#ifdef NORN_COMPILER_DRIVER
+        module_macro_expansion = expansion.previous;
+#endif
         evaluating_macro = previous_evaluation;
         active_macros = previous_context;
         source_line = previous_line;
@@ -584,18 +611,6 @@ static int core_numeric_function(Value name) {
            word(name, "1+") || word(name, "1-");
 }
 #endif
-#ifdef NORN_COMPILER_DRIVER
-static Value resolve_module_function(Value form, Value name);
-static void check_module_expanded_form(Value form);
-
-static Value resolve_module_call(Value form) {
-    if (form.tag != PAIR) return form;
-    Value op = first(form);
-    Value resolved = resolve_module_function(form, op);
-    return op.tag != SYM || resolved.as.symbol == op.as.symbol
-        ? form : at_line(cons(resolved, rest(form)), form_line(form));
-}
-#endif
 
 static Value expand_form(Value form, MacroContext *context, unsigned depth);
 static inline Value expand_sequence(Value forms, MacroContext *context, unsigned depth) {
@@ -611,16 +626,10 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
     if (depth > 1024)
         macro_fail(form, "expanded code is too deeply nested", "simplify the form produced by the macro");
     if (form.tag != PAIR) return form;
-#ifdef NORN_COMPILER_DRIVER
-    form = resolve_module_call(form);
-#endif
     if (!(context->expanding_library && core_list_function(first(form))))
         form = macroexpand_in(form, context);
     if (form.tag == PAIR) form = at_line(expand_numeric_call(form, context), form_line(form));
     if (form.tag != PAIR) return form;
-#ifdef NORN_COMPILER_DRIVER
-    form = resolve_module_call(form);
-#endif
     Value op = first(form), args = rest(form);
     size_t line = form_line(form);
     if (word(op, "quote") || word(op, "declaim") || word(op, "declare")) return form;
@@ -873,11 +882,7 @@ static Value expand_program_forms(Value forms, MacroContext *context, Value *ins
     Value *tail = &result, *declaration_tail = &declarations;
     int install = 0;
     while (forms.tag == PAIR) {
-        Value form = first(forms);
-#ifdef NORN_COMPILER_DRIVER
-        form = resolve_module_call(form);
-#endif
-        form = macroexpand_in(form, context);
+        Value form = macroexpand_in(first(forms), context);
 #ifdef NORN_COMPILER_DRIVER
         check_module_expanded_form(form);
 #endif

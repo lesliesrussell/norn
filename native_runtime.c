@@ -2603,6 +2603,7 @@ static void free_local_module_graph(void) {
 static _Noreturn void module_error(Value form, const char *message) {
     SourceLocation location = source_location(form.source_line);
     fprintf(stderr, "%s:%zu: %s\n", location.path, location.line, message);
+    describe_module_macro_expansion();
     norn_exit(1);
 }
 
@@ -2711,9 +2712,20 @@ static LocalModule *find_local_module(Value name) {
 
 static Value resolve_module_function(Value form, Value name) {
     if (!current_module || name.tag != SYM) return name;
+    /* The evaluator synthesizes unlocated operators such as quasiquote's cons. */
+    if (evaluating_macro && !name.source_line) return name;
+    const LocalModule *scope = current_module;
+    size_t file_id = name.source_line >> 32;
+    if (file_id) {
+        for (const LocalModule *module = local_modules; module; module = module->next) {
+            if (module->source_id != file_id) continue;
+            scope = module;
+            break;
+        }
+    }
     const char *colon = strchr(name.as.symbol, ':');
     if (colon && colon != name.as.symbol) {
-        for (Value aliases = current_module->aliases; aliases.tag == PAIR; aliases = rest(aliases)) {
+        for (Value aliases = scope->aliases; aliases.tag == PAIR; aliases = rest(aliases)) {
             Value alias = first(aliases);
             const char *prefix = first(alias).as.symbol;
             size_t length = (size_t)(colon - name.as.symbol);
@@ -2726,13 +2738,14 @@ static Value resolve_module_function(Value form, Value name) {
             fprintf(stderr, "%s:%zu: module %s does not export %s\n",
                     location.path, location.line,
                     module->name, colon + 1);
+            describe_module_macro_expansion();
             norn_exit(1);
         }
         module_error(form, "unknown local module qualifier");
     }
-    Value entry = module_entry(current_module->functions, name.as.symbol);
+    Value entry = module_entry(scope->functions, name.as.symbol);
     if (entry.tag == PAIR) return first(entry);
-    entry = module_entry(current_module->selective, name.as.symbol);
+    entry = module_entry(scope->selective, name.as.symbol);
     return entry.tag == PAIR ? first(entry) : name;
 }
 
@@ -2746,18 +2759,19 @@ static Value module_function_name(Value form) {
 static void check_module_expanded_form(Value form) {
     if (!current_module || form.tag != PAIR) return;
     Value op = first(form);
-    if (word(op, "defmacro") || word(op, "defvar") || word(op, "defparameter") ||
+    if (word(op, "defvar") || word(op, "defparameter") ||
         word(op, "%struct") || word(op, "%union") ||
         word(op, "defstruct") || word(op, "defunion"))
         module_error(form, "this definition is not supported in local module projects yet");
-    if (word(op, "defun") && module_function_name(form).as.symbol[0] != '\001')
-        module_error(form, "macro-generated top-level function definitions are not supported in modules yet");
+    if ((word(op, "defun") || word(op, "defmacro")) &&
+        module_function_name(form).as.symbol[0] != '\001')
+        module_error(form, "macro-generated top-level definitions are not supported in modules yet");
 }
 
 static void index_module_functions(LocalModule *module) {
     for (Value forms = module->forms; forms.tag == PAIR; forms = rest(forms)) {
         Value form = first(forms);
-        if (!starts(form, "defun")) {
+        if (!starts(form, "defun") && !starts(form, "defmacro")) {
             check_module_expanded_form(form);
             continue;
         }
@@ -2765,7 +2779,7 @@ static void index_module_functions(LocalModule *module) {
         if (strchr(name.as.symbol, ':'))
             module_error(form, "a module definition needs an unqualified name");
         if (module_entry(module->functions, name.as.symbol).tag != NIL)
-            module_error(form, "duplicate function definition in module");
+            module_error(form, "duplicate function or macro definition in module");
         module->functions = cons(list2(name, prim_gensym(NULL)), module->functions);
     }
 }
@@ -2789,7 +2803,7 @@ static void bind_module_import(LocalModule *module, Value form) {
             names = value;
             selective = 1;
         } else
-            module_error(form, "expected :as ALIAS or :only (FUNCTION ...) on local import");
+            module_error(form, "expected :as ALIAS or :only (NAME ...) on local import");
     }
     if (!selective && alias.tag == NIL) alias = target_name;
     if (alias.tag != NIL) {
@@ -2805,7 +2819,7 @@ static void bind_module_import(LocalModule *module, Value form) {
     }
     for (; names.tag == PAIR; names = rest(names)) {
         Value name = first(names);
-        if (name.tag != SYM) module_error(form, "expected a function name in :only");
+        if (name.tag != SYM) module_error(form, "expected a name in :only");
         Value entry = module_entry(target->exports, name.as.symbol);
         if (entry.tag == NIL) {
             fprintf(stderr, "%s:%zu: module %s does not export %s\n",
@@ -2830,9 +2844,9 @@ static void collect_module_exports(LocalModule *module, Value form) {
     for (Value names = rest(form); names.tag == PAIR; names = rest(names)) {
         Value name = first(names);
         if (name.tag != SYM || strchr(name.as.symbol, ':'))
-            module_error(form, "expected an unqualified function name in export");
+            module_error(form, "expected an unqualified name in export");
         Value binding = module_entry(module->functions, name.as.symbol);
-        if (binding.tag == NIL) module_error(form, "export names an undefined local function");
+        if (binding.tag == NIL) module_error(form, "export names an undefined local function or macro");
         if (module_entry(module->exports, name.as.symbol).tag != NIL)
             module_error(form, "duplicate exported name");
         module->exports = cons(list2(name, first(binding)), module->exports);
@@ -2878,7 +2892,7 @@ static Value expand_local_module(LocalModule *module, MacroContext *context) {
             collect_module_exports(module, form);
             continue;
         }
-        if (starts(form, "defun")) {
+        if (starts(form, "defun") || starts(form, "defmacro")) {
             Value name = module_function_name(form);
             Value entry = module_entry(module->functions, name.as.symbol);
             form = at_line(cons(first(form), cons(first(entry), rest(rest(form)))), form.source_line);

@@ -45,12 +45,33 @@ static inline SourceLocation source_location(size_t position) {
     return (SourceLocation){source_filename, position ? position : 1};
 }
 
+#ifdef NORN_COMPILER_DRIVER
+typedef struct MacroExpansionSite {
+    size_t call, definition;
+    struct MacroExpansionSite *previous;
+} MacroExpansionSite;
+
+static MacroExpansionSite *module_macro_expansion;
+#endif
+
+static inline void describe_module_macro_expansion(void) {
+#ifdef NORN_COMPILER_DRIVER
+    for (const MacroExpansionSite *site = module_macro_expansion; site; site = site->previous) {
+        SourceLocation call = source_location(site->call);
+        SourceLocation definition = source_location(site->definition);
+        fprintf(stderr, "%s:%zu: note: macro called here\n", call.path, call.line);
+        fprintf(stderr, "%s:%zu: note: macro defined here\n", definition.path, definition.line);
+    }
+#endif
+}
+
 static inline _Noreturn void fail(const char *message) {
     if (evaluating_macro) {
         SourceLocation location = source_location(0);
         fprintf(stderr, "%s:%zu: %s during macro evaluation\n", location.path,
                 location.line, message);
         fputs("help: check the arguments and predicates in the macro body\n", stderr);
+        describe_module_macro_expansion();
     } else fprintf(stderr, "norn: %s\n", message);
     NORN_EXIT(1);
 }
@@ -1167,6 +1188,7 @@ static inline Value prim_error(const Value *a) {
             fputs("help: borrow before consuming the value, or use the new owner\n", stderr);
         else
             fputs("help: check the form and its operands at this line\n", stderr);
+        describe_module_macro_expansion();
         NORN_EXIT(1);
     }
     fail(message);

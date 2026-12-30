@@ -3,12 +3,13 @@
 The released compiler accepts a single source file. On `feature/modules`,
 a project can import and call functions from local modules using a qualifier
 or `:only`. Modules can declare function types with `declaim` and `ftype`.
-Each imported module initializes once before its importers. This first slice
-supports explicit exports of local functions. Re-exports, module globals,
-macros, nominal types, and external packages are still pending. Forms
-retain their original file and line through expansion and type checking.
-Cross-module macro diagnostics with both call and definition locations
-are still pending.
+Each imported module initializes once before its importers. Local functions
+and macros can be explicitly exported. A literal function or macro reference
+introduced by expansion resolves in its source module. A caller expression
+passed through expansion keeps its original scope. Errors during evaluation
+of an imported macro show the call and definition locations. Forms retain
+their source locations through later type checking. Module globals, nominal
+types, re-exports, and external packages are still pending.
 
 ## Project layout
 
