@@ -83,9 +83,9 @@ static inline Value at_line(Value v, size_t line) {
     return v;
 }
 static inline _Noreturn void macro_fail(Value form, const char *message, const char *hint) {
-    size_t line = form_line(form);
-    fprintf(stderr, "%s:%zu: %s\nhelp: %s\n", source_filename,
-            line ? line : (source_line ? source_line : 1), message, hint);
+    SourceLocation location = source_location(form_line(form));
+    fprintf(stderr, "%s:%zu: %s\nhelp: %s\n", location.path,
+            location.line, message, hint);
     NORN_EXIT(1);
 }
 static inline const char *eval_name(Value name) {
@@ -305,9 +305,9 @@ static inline Value *eval_variable(Value name, EvalBinding *env, MacroContext *c
         env->flags->assigned |= !reading;
         int invalid = env->flags->captured && env->flags->assigned;
         if (invalid) {
-            size_t line = form_line(name);
+            SourceLocation location = source_location(form_line(name));
             fprintf(stderr, "%s:%zu: captured mutable macro binding %s has type sexp\n",
-                    source_filename, line ? line : (source_line ? source_line : 1), text);
+                    location.path, location.line, text);
             fputs("help: pass the changing value explicitly\n", stderr);
             NORN_EXIT(1);
         }

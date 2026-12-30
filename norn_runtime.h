@@ -24,10 +24,32 @@ static size_t source_line;
 static const char *source_function;
 static int evaluating_macro;
 
+typedef struct {
+    const char *path;
+    size_t line;
+} SourceLocation;
+
+#ifdef NORN_COMPILER_DRIVER
+/* A zero file ID represents the entry file, including legacy source forms. */
+static const char *module_source_path(size_t file_id);
+static const struct NornString *static_string(const char *text);
+#endif
+
+static inline SourceLocation source_location(size_t position) {
+    if (!position) position = source_line;
+#ifdef NORN_COMPILER_DRIVER
+    size_t file_id = position >> 32;
+    if (file_id)
+        return (SourceLocation){module_source_path(file_id), position & UINT32_MAX};
+#endif
+    return (SourceLocation){source_filename, position ? position : 1};
+}
+
 static inline _Noreturn void fail(const char *message) {
     if (evaluating_macro) {
-        fprintf(stderr, "%s:%zu: %s during macro evaluation\n", source_filename,
-                source_line ? source_line : 1, message);
+        SourceLocation location = source_location(0);
+        fprintf(stderr, "%s:%zu: %s during macro evaluation\n", location.path,
+                location.line, message);
         fputs("help: check the arguments and predicates in the macro body\n", stderr);
     } else fprintf(stderr, "norn: %s\n", message);
     NORN_EXIT(1);
@@ -237,6 +259,9 @@ typedef struct {
     size_t list_depth;
     int ch;
     size_t line;
+#ifdef NORN_COMPILER_DRIVER
+    size_t source_file_id;
+#endif
 } Reader;
 enum { READER_BUFFER_SIZE = 65536 };
 static inline ssize_t read_bytes(int fd, void *destination, size_t size) {
@@ -538,6 +563,12 @@ static inline Value read_form(Reader *r, unsigned depth) {
     whitespace(r);
     if (r->ch == EOF) return (Value){.tag = END};
     size_t start_line = r->line;
+#ifdef NORN_COMPILER_DRIVER
+    if (r->source_file_id) {
+        if (start_line > UINT32_MAX) read_error(r, "too many lines in module source");
+        start_line |= r->source_file_id << 32;
+    }
+#endif
     if (r->ch == ')') read_error(r, "unexpected ')'");
     if (r->ch == '\'' || r->ch == '#' || r->ch == '`' || r->ch == ',') {
         const char *op;
@@ -995,10 +1026,14 @@ static inline Value prim_syntax_origin(const Value *a) {
 
 static inline Value prim_source_path(const Value *args) {
     (void)args;
+#ifdef NORN_COMPILER_DRIVER
+    if (source_line >> 32) return string(static_string(source_location(0).path));
+#endif
     return string(source_path_string);
 }
 static inline Value prim_source_form_line(const Value *args) {
-    return integer((int64_t)(args[0].source_line ? args[0].source_line : source_line));
+    size_t position = args[0].source_line ? args[0].source_line : source_line;
+    return integer(position ? (int64_t)source_location(position).line : 0);
 }
 static inline Value prim_source_context(const Value *a) {
     Value form = a[0];
@@ -1089,8 +1124,8 @@ static inline void print_abi_type(Value type) {
 
 static inline Value prim_abi_mismatch(const Value *args) {
     Value form = args[0], types = args[1];
-    fprintf(stderr, "%s:%zu: ", source_filename,
-            form.source_line ? form.source_line : (source_line ? source_line : 1));
+    SourceLocation location = source_location(form.source_line);
+    fprintf(stderr, "%s:%zu: ", location.path, location.line);
     if (source_function) fprintf(stderr, "in %s: ", source_function);
     if (form.tag == PAIR && first(form).tag == SYM)
         fprintf(stderr, "%s: ", first(form).as.symbol);
@@ -1110,8 +1145,9 @@ static inline Value prim_abi_audit_finish(const Value *args) {
 }
 
 static inline Value prim_capture_cycle_error(const Value *a) {
+    SourceLocation location = source_location(a[0].source_line);
     fprintf(stderr, "%s:%zu: captured mutable binding %s has a type that can contain a closure\n",
-            source_filename, a[0].source_line ? a[0].source_line : (source_line ? source_line : 1),
+            location.path, location.line,
             a[0].tag == SYM ? a[0].as.symbol : "<unknown>");
     fputs("help: pass the changing value explicitly or declare a cycle-safe type\n", stderr);
     NORN_EXIT(1);
@@ -1121,7 +1157,8 @@ static inline Value prim_error(const Value *a) {
     if (a[0].tag != SYM) fail("error expects a symbol");
     const char *message = a[0].as.symbol;
     if (source_line) {
-        fprintf(stderr, "%s:%zu: ", source_filename, source_line);
+        SourceLocation location = source_location(0);
+        fprintf(stderr, "%s:%zu: ", location.path, location.line);
         if (source_function) fprintf(stderr, "in %s: ", source_function);
         fprintf(stderr, "%s\n", message);
         if (strstr(message, "type"))

@@ -242,6 +242,27 @@ cat > "$tmp/modules/src/main.norn" <<'NORN'
 NORN
 reject_module_graph 'src/main.norn:2: import render conflicts between report and summary'
 
+# Later compiler diagnostics retain the imported source path after expansion.
+cat > "$tmp/modules/src/main.norn" <<'NORN'
+(import (local report) :as report)
+(prin1 (report:render))
+NORN
+cat > "$tmp/modules/src/modules/report.norn" <<'NORN'
+(export render)
+(declaim (ftype (function () fixnum) render))
+(defun render () "wrong type")
+NORN
+reject_module_graph 'src/modules/report.norn:3:'
+grep -F 'return type does not match ftype' "$tmp/error" >/dev/null
+
+cat > "$tmp/modules/src/modules/report.norn" <<'NORN'
+(export render)
+(defun render ()
+  (when))
+NORN
+reject_module_graph 'src/modules/report.norn:3:'
+
+
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"
 test "$(./nornc --version)" = "nornc $version"

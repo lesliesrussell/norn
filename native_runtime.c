@@ -2027,6 +2027,9 @@ static void release_managed_storage(void) {
     check_closures();
     check_lists();
     release_integer_storage();
+#ifdef NORN_COMPILER_DRIVER
+    free_local_module_graph();
+#endif
     nr_release_string(source_path_string);
     source_path_string = NULL;
     check_strings();
@@ -2569,16 +2572,25 @@ typedef struct LocalModule {
     Value exports;
     Value aliases;
     Value selective;
+    size_t source_id;
     int loaded;
 } LocalModule;
 
 static LocalModule *local_modules;
+static size_t local_module_count;
+
+static const char *module_source_path(size_t file_id) {
+    for (const LocalModule *module = local_modules; module; module = module->next)
+        if (module->source_id == file_id) return module->path;
+    fail("unknown module source location");
+}
 static LocalModule *current_module;
 static LocalModule *ready_modules;
 static LocalModule **ready_tail = &ready_modules;
 
 static void free_local_module_graph(void) {
     current_module = NULL;
+    local_module_count = 0;
     ready_modules = NULL;
     ready_tail = &ready_modules;
     while (local_modules) {
@@ -2589,8 +2601,8 @@ static void free_local_module_graph(void) {
 }
 
 static _Noreturn void module_error(Value form, const char *message) {
-    fprintf(stderr, "%s:%zu: %s\n", source_filename,
-            form.source_line ? form.source_line : 1, message);
+    SourceLocation location = source_location(form.source_line);
+    fprintf(stderr, "%s:%zu: %s\n", location.path, location.line, message);
     norn_exit(1);
 }
 
@@ -2614,8 +2626,8 @@ static void visit_local_module(Value form, Value name, LocalModule *parent,
     for (LocalModule *module = local_modules; module; module = module->next) {
         if (strcmp(module->name, name.as.symbol) != 0) continue;
         if (module->loaded) return;
-        fprintf(stderr, "%s:%zu: circular import: ", source_filename,
-                form.source_line ? form.source_line : 1);
+        SourceLocation location = source_location(form.source_line);
+        fprintf(stderr, "%s:%zu: circular import: ", location.path, location.line);
         print_module_cycle(parent, module);
         fprintf(stderr, "%s\n", module->name);
         norn_exit(1);
@@ -2624,6 +2636,8 @@ static void visit_local_module(Value form, Value name, LocalModule *parent,
     LocalModule *module = calloc(1, sizeof(*module));
     if (!module) fail("out of memory");
     module->name = name.as.symbol;
+    if (local_module_count == UINT32_MAX) module_error(form, "too many local modules");
+    module->source_id = ++local_module_count;
     module->parent = parent;
     module->next = local_modules;
     local_modules = module;
@@ -2634,8 +2648,9 @@ static void visit_local_module(Value form, Value name, LocalModule *parent,
 
     struct stat info;
     if (stat(module->path, &info) != 0 || !S_ISREG(info.st_mode)) {
-        fprintf(stderr, "%s:%zu: expected local module at %s\n", source_filename,
-                form.source_line ? form.source_line : 1, module->path);
+        SourceLocation location = source_location(form.source_line);
+        fprintf(stderr, "%s:%zu: expected local module at %s\n", location.path,
+                location.line, module->path);
         norn_exit(1);
     }
     FILE *file = fopen(module->path, "rb");
@@ -2645,7 +2660,7 @@ static void visit_local_module(Value form, Value name, LocalModule *parent,
     }
     const char *importer = source_filename;
     source_filename = module->path;
-    Reader reader = {.file = file, .ch = ' ', .line = 1};
+    Reader reader = {.file = file, .ch = ' ', .line = 1, .source_file_id = module->source_id};
     Value forms = nil();
     Value *tail = &forms;
     for (Value item = read_form(&reader, 0); item.tag != END; item = read_form(&reader, 0)) {
@@ -2707,8 +2722,9 @@ static Value resolve_module_function(Value form, Value name) {
             LocalModule *module = find_local_module(first(rest(alias)));
             Value entry = module_entry(module->exports, colon + 1);
             if (entry.tag == PAIR) return first(entry);
+            SourceLocation location = source_location(form.source_line);
             fprintf(stderr, "%s:%zu: module %s does not export %s\n",
-                    source_filename, form.source_line ? form.source_line : 1,
+                    location.path, location.line,
                     module->name, colon + 1);
             norn_exit(1);
         }
@@ -2756,6 +2772,7 @@ static void index_module_functions(LocalModule *module) {
 
 static void bind_module_import(LocalModule *module, Value form) {
     Value args = rest(form);
+    SourceLocation location = source_location(form.source_line);
     Value target_name = first(rest(first(args)));
     LocalModule *target = find_local_module(target_name);
     Value alias = nil(), names = nil();
@@ -2779,7 +2796,7 @@ static void bind_module_import(LocalModule *module, Value form) {
         Value prior = module_entry(module->aliases, alias.as.symbol);
         if (prior.tag == PAIR && !word(first(prior), target->name)) {
             fprintf(stderr, "%s:%zu: module alias %s conflicts between %s and %s\n",
-                    source_filename, form.source_line, alias.as.symbol,
+                    location.path, location.line, alias.as.symbol,
                     first(prior).as.symbol, target->name);
             norn_exit(1);
         }
@@ -2792,7 +2809,7 @@ static void bind_module_import(LocalModule *module, Value form) {
         Value entry = module_entry(target->exports, name.as.symbol);
         if (entry.tag == NIL) {
             fprintf(stderr, "%s:%zu: module %s does not export %s\n",
-                    source_filename, form.source_line, target->name, name.as.symbol);
+                    location.path, location.line, target->name, name.as.symbol);
             norn_exit(1);
         }
         Value prior = module_entry(module->selective, name.as.symbol);
@@ -2800,7 +2817,7 @@ static void bind_module_import(LocalModule *module, Value form) {
             (prior.tag != NIL && !word(first(prior), first(entry).as.symbol))) {
             Value origin = prior.tag == PAIR ? first(rest(prior)) : symbol(module->name);
             fprintf(stderr, "%s:%zu: import %s conflicts between %s and %s\n",
-                    source_filename, form.source_line, name.as.symbol,
+                    location.path, location.line, name.as.symbol,
                     origin.as.symbol, target->name);
             norn_exit(1);
         }
@@ -2908,7 +2925,8 @@ static Value expand_project_program(Value forms) {
     program = include_core_library(program, context);
 #endif
     destroy_macro_context(context);
-    free_local_module_graph();
+    ready_modules = NULL;
+    ready_tail = &ready_modules;
     return program;
 }
 

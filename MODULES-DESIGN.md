@@ -5,9 +5,10 @@ a project can import and call functions from local modules using a qualifier
 or `:only`. Modules can declare function types with `declaim` and `ftype`.
 Each imported module initializes once before its importers. This first slice
 supports explicit exports of local functions. Re-exports, module globals,
-macros, nominal types, and external packages are still pending. Errors
-during module loading and name resolution use the importing file. Later
-compiler diagnostics still use the entry file.
+macros, nominal types, and external packages are still pending. Forms
+retain their original file and line through expansion and type checking.
+Cross-module macro diagnostics with both call and definition locations
+are still pending.
 
 ## Project layout
 
