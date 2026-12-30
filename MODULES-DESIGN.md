@@ -19,8 +19,8 @@ be read and assigned through qualified or selective imports and re-exports.
 Aliases share the defining binding. Local lexical variables shadow
 unqualified imports. External imports build from a verified on-disk lock,
 including short public names, grouped imports, and transitive dependencies.
-The checkout's `tools/norn add` command can vendor an exact Git release
-and generate the matching lockfile.
+The checkout's `tools/norn add` command can use a local registry or an
+explicit Git source to vendor an exact release and generate its lockfile.
 
 ## Project layout
 
@@ -185,8 +185,37 @@ manifest comments and source code are preserved. After success the command
 prints `(import standard:json :as json)`. The root manifest, lockfile, and
 vendored files can then be committed for an offline build.
 
-The registry-backed shorthand `norn add standard:json`, version ranges,
-and dependency upgrades are separate features.
+### Registry lookup
+
+Configure a registry file in the root manifest.
+
+```lisp
+(project report
+  (registry "norn.registry"))
+```
+
+A registry maps package names to Git sources and recommended exact releases.
+
+```lisp
+(registry
+  (format 1)
+  (packages
+    (standard :version "0.4.0"
+              :source (git "https://example.org/standard.git"))))
+```
+
+Then run `tools/norn add standard:json` from the project, using the path to
+the tool in the Norn checkout. The registry path is relative to
+`norn.project`. Relative Git source paths in registry entries are relative
+to the registry file.
+
+An existing pin takes precedence over the registry's recommendation. A
+locked package can be used or promoted to a direct dependency even when
+the registry is unavailable. The compiler uses the resulting manifest,
+lockfile, and vendored tree for builds. The registry is used by `norn add`
+when selecting a new package. To select a source and release explicitly,
+supply both `--source` and `--version`. Version ranges, remote registry
+fetching, and dependency upgrades remain separate features.
 
 ## Imports and exports
 
@@ -267,7 +296,7 @@ serially before merging `feature/modules`.
 
 ## Questions to settle in the design
 
-- The version range grammar and registry source discovery.
+- The version range grammar and remote registry discovery.
 - The declaration and lockfile behavior for explicit local overrides.
 
 A binary library ABI, registry protocol, and automatic dependency fetching

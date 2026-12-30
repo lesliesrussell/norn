@@ -187,13 +187,37 @@ def find_project():
     raise ValueError("no norn.project found from the current directory")
 
 
-def normalize_source(source):
+def normalize_source(source, base=None):
     if source.startswith(("https://", "http://", "ssh://", "file://")):
         return source
-    path = Path(source).resolve()
+    path = ((base or Path.cwd()) / source).resolve()
     if not path.exists():
         raise ValueError("Git source must be an existing local path or a Git URL")
     return str(path)
+
+
+def dependency_from_registry(root, declaration, package):
+    if declaration is None:
+        raise ValueError("no registry configured in norn.project. Set (registry PATH) or supply --source and --version")
+    if len(declaration) != 2 or not quoted(declaration[1]):
+        raise ValueError('expected a (registry "PATH") declaration')
+    path = root / declaration[1]
+    try:
+        if not path.is_file():
+            raise ValueError("expected a local registry file")
+        registry = parse(path.read_text(encoding="utf-8"))
+        if not registry or not isinstance(registry[0], Symbol) or registry[0] != "registry":
+            raise ValueError("expected a (registry ...) form")
+        sections = named_forms(registry[1:])
+        if sections.keys() != {"format", "packages"} or sections["format"] != [Symbol("format"), 1]:
+            raise ValueError("expected a format 1 registry with a packages section")
+        entries = dependencies(sections["packages"][1:])
+        if package not in entries:
+            raise ValueError(f"registry does not list {package}")
+        selected = entries[package]
+        return Dependency(package, selected.version, normalize_source(selected.source, path.parent))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{path}: {error}") from None
 
 
 def git(*args, stdout=subprocess.PIPE):
@@ -353,9 +377,13 @@ def add(target, source, version):
     package, separator, module = target.partition(":")
     if not separator or not NAME.fullmatch(package) or package == "local" or not NAME.fullmatch(module):
         raise ValueError("expected package:public-module")
-    if not VERSION.fullmatch(version):
-        raise ValueError("expected an exact version such as 0.4.0")
-    requested = Dependency(package, version, normalize_source(source))
+    if (source is None) != (version is None):
+        raise ValueError("--source and --version must be used together")
+    requested = None
+    if source is not None:
+        if not VERSION.fullmatch(version):
+            raise ValueError("expected an exact version such as 0.4.0")
+        requested = Dependency(package, version, normalize_source(source))
     root = find_project()
     marker = root / ".norn-add.lock"
     try:
@@ -376,8 +404,6 @@ def add(target, source, version):
         direct = dependencies(declarations[1:] if declarations else [])
         old_pins = read_pins(root / "norn.lock")
         already_declared = package in direct
-        if already_declared and direct[package] != requested:
-            raise ValueError(f"{package} already has a different direct dependency declaration")
         if not direct.keys() <= old_pins.keys():
             raise ValueError("existing project dependencies are missing from norn.lock")
 
@@ -389,6 +415,12 @@ def add(target, source, version):
                 resolver.resolve(dependency, (), allow_new=False)
             if old_pins.keys() != resolver.pins.keys():
                 raise ValueError("existing norn.lock does not match the existing project dependency graph")
+            if requested is None:
+                existing = resolver.pins.get(package)
+                requested = (existing.dependency if existing else
+                             dependency_from_registry(root, fields.get("registry"), package))
+            if already_declared and direct[package] != requested:
+                raise ValueError(f"{package} already has a different direct dependency declaration")
             resolver.resolve(requested, (), allow_new=True)
             resolver.require_module(package, module)
             if not already_declared:
@@ -412,10 +444,10 @@ def add(target, source, version):
 def main():
     parser = argparse.ArgumentParser(prog="norn")
     commands = parser.add_subparsers(dest="command", required=True)
-    command = commands.add_parser("add", help="vendor a public module from an exact Git release")
+    command = commands.add_parser("add", help="vendor a public module from a registry or exact Git release")
     command.add_argument("module", metavar="PACKAGE:MODULE")
-    command.add_argument("--source", required=True, metavar="GIT")
-    command.add_argument("--version", required=True)
+    command.add_argument("--source", metavar="GIT")
+    command.add_argument("--version", metavar="VERSION")
     args = parser.parse_args()
     try:
         add(args.module, args.source, args.version)

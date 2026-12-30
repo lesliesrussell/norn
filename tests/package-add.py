@@ -104,7 +104,22 @@ def check(root):
     assert snapshot(project) == previous
     assert sorted(path.name for path in project.iterdir()) == ["norn.project", "src"]
 
-    assert run(source, *add, "standard:json", *options) == "(import standard:json :as json)\n"
+    run(source, *add, "standard:json", expect="no registry configured")
+    run(source, *add, "standard:json", "--source", standard, expect="must be used together")
+    assert snapshot(project) == previous
+
+    manifest.write_text('(project app ; preserve this comment\n  (registry "../registry.norn"))\n')
+    registry = root / "registry.norn"
+    registry.write_text("""
+(registry (format 1)
+  (packages
+    (standard :version "1.0.0" :source (git "upstream/standard"))))
+""")
+    run(source, *add, "missing:main", expect="registry does not list missing")
+    assert not (project / "packages").exists()
+    run(source, *add, "standard:missing", expect="does not publish missing")
+    assert not (project / "norn.lock").exists()
+    assert run(source, *add, "standard:json") == "(import standard:json :as json)\n"
     assert "; preserve this comment" in manifest.read_text()
     assert "codec" not in manifest.read_text()
     assert (project / "packages" / "codec" / "norn.project").is_file()
@@ -117,6 +132,8 @@ def check(root):
     run(standard, "git", "commit", "--allow-empty", "-qm", "Move tag")
     run(standard, "git", "tag", "-f", "v1.0.0")
     installed = snapshot(project)
+    registry.write_text(registry.read_text().replace('"1.0.0"', '"2.0.0"'))
+    assert run(source, *add, "standard:json") == "(import standard:json :as json)\n"
     assert run(source, *add, "standard:json", *options) == "(import standard:json :as json)\n"
     assert snapshot(project) == installed
 
@@ -131,6 +148,9 @@ def check(root):
     assert snapshot(project) == installed
 
     upstream.rename(root / "upstream-unavailable")
+    registry.unlink()
+    assert run(source, *add, "standard:json") == "(import standard:json :as json)\n"
+    assert snapshot(project) == installed
     run(root, ROOT / "nornc", main, "-o", project / "app")
     assert run(root, project / "app") == "42\n"
 
@@ -138,4 +158,4 @@ def check(root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         check(Path(directory).resolve())
-    print("norn add verified a local release, preserved pins, and built offline.")
+    print("norn add resolved the local registry, preserved pins, and built offline.")
