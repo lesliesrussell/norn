@@ -346,6 +346,62 @@ printf '%s\n' '(import (local report) :as report)' '(report:make-result 42)' >> 
 reject_module_graph 'module report does not export make-result'
 
 
+# Union cases retain their identity through qualified imports and re-exports.
+cat > "$tmp/modules/src/modules/report.norn" <<'NORN'
+(export result ok create checked)
+(defunion (result item)
+  (ok (value item))
+  (hidden (value item)))
+(declaim (ftype (function (fixnum) (result fixnum)) create)
+         (ftype (function (fixnum) fixnum :fails (result fixnum)) checked))
+(defun create (x) (make-ok x))
+(defun checked (x) (fail (make-hidden x)))
+NORN
+cat > "$tmp/modules/src/modules/summary.norn" <<'NORN'
+(export result ok make-ok)
+(defunion result (ok (value fixnum)))
+NORN
+cat > "$tmp/modules/src/modules/api.norn" <<'NORN'
+(import (local report) :as report)
+(export (report:result :as public-result)
+        (report:ok :as ready)
+        (report:create :as create)
+        (report:checked :as checked))
+NORN
+cat > "$tmp/modules/src/main.norn" <<'NORN'
+(import (local api) :as api :only (ready))
+(import (local report) :as report)
+(import (local summary) :as summary)
+(declaim (ftype (function ((api:public-result fixnum)) fixnum) extract))
+(defun extract (item)
+  (match item
+    ((ready (var value)) :when (< value 0) 0)
+    ((report:ok (var value)) value)
+    (_ -1)))
+(prin1 (list (extract (api:create 42))
+             (handle (api:checked 17)
+               ((api:ready (var value)) value)
+               (_ 99))))
+(terpri)
+NORN
+cp "$tmp/modules/src/main.norn" "$tmp/modules/main-unions.norn"
+./nornc "$tmp/modules/src/main.norn" -o "$tmp/local-module-unions"
+"$tmp/local-module-unions" > "$tmp/modules/actual"
+printf '%s\n' '(42 99)' > "$tmp/modules/expected"
+cmp "$tmp/modules/expected" "$tmp/modules/actual"
+
+printf '%s\n' '(match (api:create 42) ((summary:ok _) 1) (_ 0))' >> "$tmp/modules/src/main.norn"
+reject_module_graph 'unknown union case in match'
+
+cp "$tmp/modules/main-unions.norn" "$tmp/modules/src/main.norn"
+printf '%s\n' '(match (api:create 42) ((report:hidden _) 1) (_ 0))' >> "$tmp/modules/src/main.norn"
+reject_module_graph 'module report does not export hidden'
+
+cp "$tmp/modules/main-unions.norn" "$tmp/modules/src/main.norn"
+printf '%s\n' '(report:make-ok 42)' >> "$tmp/modules/src/main.norn"
+reject_module_graph 'module report does not export make-ok'
+
+
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"
 test "$(./nornc --version)" = "nornc $version"

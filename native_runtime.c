@@ -2570,6 +2570,7 @@ typedef struct LocalModule {
     Value forms;
     Value functions;
     Value types;
+    Value cases;
     Value exports;
     Value aliases;
     Value selective;
@@ -2745,8 +2746,10 @@ static Value lookup_module_name(Value form, Value name, const char *kind) {
         }
         module_error(form, "unknown local module qualifier");
     }
-    Value entry = module_entry(strcmp(kind, "type") == 0 ? scope->types : scope->functions,
-                               name.as.symbol);
+    Value bindings = scope->functions;
+    if (strcmp(kind, "type") == 0) bindings = scope->types;
+    if (strcmp(kind, "case") == 0) bindings = scope->cases;
+    Value entry = module_entry(bindings, name.as.symbol);
     if (entry.tag == PAIR) return entry;
     entry = module_entry(scope->selective, name.as.symbol);
     if (entry.tag == PAIR && word(first(rest(rest(entry))), kind)) return entry;
@@ -2809,6 +2812,40 @@ static Value resolve_module_annotations(Value form) {
     return at_line(result, form.source_line);
 }
 
+static Value resolve_module_pattern(Value pattern, Value location, unsigned depth) {
+    if (depth > 1024) module_error(location, "module match pattern is too deeply nested");
+    if (pattern.tag != PAIR || starts(pattern, "var")) return pattern;
+    Value head = first(pattern);
+    if (head.tag == SYM && !word(head, "list") && !word(head, "cons")) {
+        Value binding = lookup_module_name(at_line(head, location.source_line), head, "case");
+        if (binding.tag == PAIR) head = at_line(first(binding), head.source_line);
+    }
+    Value result = cons(head, nil());
+    Value *tail = &result.as.pair->rest;
+    for (Value children = rest(pattern); children.tag == PAIR; children = rest(children)) {
+        *tail = cons(resolve_module_pattern(first(children), location, depth + 1), nil());
+        tail = &tail->as.pair->rest;
+    }
+    return at_line(result, pattern.source_line);
+}
+
+static Value resolve_module_match(Value form) {
+    if (!current_module || !starts(form, "match") || rest(form).tag != PAIR)
+        return form;
+    Value args = rest(form);
+    Value result = list2(first(form), first(args));
+    Value *tail = &rest(result).as.pair->rest;
+    for (Value clauses = rest(args); clauses.tag == PAIR; clauses = rest(clauses)) {
+        Value clause = first(clauses);
+        if (clause.tag == PAIR)
+            clause = at_line(cons(resolve_module_pattern(first(clause), form, 0), rest(clause)),
+                             clause.source_line);
+        *tail = cons(clause, nil());
+        tail = &tail->as.pair->rest;
+    }
+    return at_line(result, form.source_line);
+}
+
 static Value module_function_name(Value form) {
     Value args = rest(form);
     if (args.tag != PAIR || first(args).tag != SYM)
@@ -2823,6 +2860,17 @@ static void check_module_expanded_form(Value form) {
         word(op, "%struct") || word(op, "%union") ||
         word(op, "defstruct") || word(op, "defunion"))
         module_error(form, "this definition is not supported in local module projects yet");
+    if (word(op, "declaim")) {
+        for (Value specs = rest(form); specs.tag == PAIR; specs = rest(specs)) {
+            Value spec = first(specs);
+            if (!starts(spec, "%struct") && !starts(spec, "%union")) continue;
+            Value args = rest(spec);
+            Value name = args.tag == PAIR ? first(args) : nil();
+            if (name.tag == PAIR) name = first(name);
+            if (name.tag != SYM || name.as.symbol[0] != '\001')
+                module_error(form, "macro-generated aggregate declarations are not supported in modules yet");
+        }
+    }
     if ((word(op, "defun") || word(op, "defmacro")) &&
         module_function_name(form).as.symbol[0] != '\001')
         module_error(form, "macro-generated top-level definitions are not supported in modules yet");
@@ -2842,7 +2890,7 @@ static void add_module_callable(LocalModule *module, Value form, Value name, Val
     module->functions = cons(list2(name, target), module->functions);
 }
 
-static void add_module_record_operation(LocalModule *module, Value form,
+static void add_module_aggregate_operation(LocalModule *module, Value form,
                                         Value prefix, Value suffix,
                                         Value internal_prefix, Value internal_suffix) {
     Value name = module_aggregate_name(prefix, suffix);
@@ -2850,18 +2898,31 @@ static void add_module_record_operation(LocalModule *module, Value form,
     add_module_callable(module, form, name, target);
 }
 
-static Value module_record_head(Value form) {
+static Value module_aggregate_head(Value form) {
     Value args = rest(form);
     if (args.tag != PAIR)
-        module_error(form, "expected a record name");
+        module_error(form, "expected an aggregate name");
     Value head = first(args);
     if (head.tag != SYM && (head.tag != PAIR || first(head).tag != SYM))
-        module_error(form, "expected a record name or a parameterized record name");
+        module_error(form, "expected an aggregate name or a parameterized aggregate name");
     return head;
 }
 
-static void index_module_record(LocalModule *module, Value form) {
-    Value head = module_record_head(form);
+static void index_module_fields(LocalModule *module, Value form, Value fields,
+                                Value owner, Value internal) {
+    for (; fields.tag == PAIR; fields = rest(fields)) {
+        Value field = first(fields);
+        if (field.tag != PAIR || first(field).tag != SYM || rest(field).tag != PAIR ||
+            rest(rest(field)).tag != NIL)
+            module_error(form, "expected an aggregate field of the form (NAME TYPE)");
+        Value name = first(field);
+        add_module_aggregate_operation(module, form, owner, name, internal, name);
+    }
+}
+
+static void index_module_aggregate(LocalModule *module, Value form) {
+    int union_type = starts(form, "defunion");
+    Value head = module_aggregate_head(form);
     Value name = head.tag == PAIR ? first(head) : head;
     if (strchr(name.as.symbol, ':'))
         module_error(form, "a module type needs an unqualified name");
@@ -2875,24 +2936,36 @@ static void index_module_record(LocalModule *module, Value form) {
     Value internal = prim_gensym(NULL);
     module->types = cons(list2(name, internal), module->types);
     Value make = symbol("make"), copy = symbol("copy"), predicate = symbol("p");
-    add_module_record_operation(module, form, make, name, make, internal);
-    add_module_record_operation(module, form, copy, name, copy, internal);
-    add_module_record_operation(module, form, name, predicate, internal, predicate);
-    for (Value fields = rest(rest(form)); fields.tag == PAIR; fields = rest(fields)) {
-        Value field = first(fields);
-        if (field.tag != PAIR || first(field).tag != SYM || rest(field).tag != PAIR ||
-            rest(rest(field)).tag != NIL)
-            module_error(form, "expected a record field of the form (NAME TYPE)");
-        Value field_name = first(field);
-        add_module_record_operation(module, form, name, field_name, internal, field_name);
+    add_module_aggregate_operation(module, form, name, predicate, internal, predicate);
+    Value members = rest(rest(form));
+    if (!union_type) {
+        add_module_aggregate_operation(module, form, make, name, make, internal);
+        add_module_aggregate_operation(module, form, copy, name, copy, internal);
+        index_module_fields(module, form, members, name, internal);
+        return;
+    }
+    for (; members.tag == PAIR; members = rest(members)) {
+        Value variant = first(members);
+        if (variant.tag != PAIR || first(variant).tag != SYM)
+            module_error(form, "expected a union case of the form (NAME FIELD ...)");
+        Value case_name = first(variant);
+        if (strchr(case_name.as.symbol, ':') || word(case_name, "var") ||
+            word(case_name, "list") || word(case_name, "cons") || word(case_name, "t"))
+            module_error(form, "union case needs an unqualified, non-reserved name");
+        if (module_entry(module->cases, case_name.as.symbol).tag != NIL)
+            module_error(form, "duplicate union case in module");
+        Value internal_case = prim_gensym(NULL);
+        module->cases = cons(list2(case_name, internal_case), module->cases);
+        add_module_aggregate_operation(module, form, make, case_name, make, internal_case);
+        index_module_fields(module, form, rest(variant), case_name, internal_case);
     }
 }
 
 static void index_module_functions(LocalModule *module) {
     for (Value forms = module->forms; forms.tag == PAIR; forms = rest(forms)) {
         Value form = first(forms);
-        if (starts(form, "defstruct"))
-            index_module_record(module, form);
+        if (starts(form, "defstruct") || starts(form, "defunion"))
+            index_module_aggregate(module, form);
         else if (starts(form, "defun") || starts(form, "defmacro"))
             add_module_callable(module, form, module_function_name(form), prim_gensym(NULL));
         else
@@ -2945,6 +3018,7 @@ static void bind_module_import(LocalModule *module, Value form) {
         Value prior = module_entry(module->selective, name.as.symbol);
         if (module_entry(module->functions, name.as.symbol).tag != NIL ||
             module_entry(module->types, name.as.symbol).tag != NIL ||
+            module_entry(module->cases, name.as.symbol).tag != NIL ||
             (prior.tag != NIL && !word(first(prior), first(entry).as.symbol))) {
             Value origin = prior.tag == PAIR ? first(rest(prior)) : symbol(module->name);
             fprintf(stderr, "%s:%zu: import %s conflicts between %s and %s\n",
@@ -2972,10 +3046,19 @@ static void collect_module_exports(LocalModule *module, Value form) {
         } else if (name.tag == SYM) {
             Value callable = module_entry(module->functions, name.as.symbol);
             Value type = module_entry(module->types, name.as.symbol);
-            if (callable.tag == PAIR && type.tag == PAIR)
-                module_error(form, "export name is shared by a type and a callable");
-            binding = callable.tag == PAIR ? callable : type;
-            kind = symbol(callable.tag == PAIR ? "callable" : "type");
+            Value variant = module_entry(module->cases, name.as.symbol);
+            if ((callable.tag == PAIR) + (type.tag == PAIR) + (variant.tag == PAIR) > 1)
+                module_error(form, "export name belongs to more than one kind of definition");
+            if (callable.tag == PAIR) {
+                binding = callable;
+                kind = symbol("callable");
+            } else if (type.tag == PAIR) {
+                binding = type;
+                kind = symbol("type");
+            } else {
+                binding = variant;
+                kind = symbol("case");
+            }
         }
         if (name.tag != SYM || strchr(name.as.symbol, ':'))
             module_error(form, "expected an unqualified name in export");
@@ -3009,27 +3092,46 @@ static Value rename_module_declaration(Value form) {
     return at_line(cons(first(form), specifications), form.source_line);
 }
 
-static Value rename_module_record(Value form) {
-    Value head = module_record_head(form);
-    Value name = head.tag == PAIR ? first(head) : head;
-    Value parameters = head.tag == PAIR ? rest(head) : nil();
-    Value internal = first(module_entry(current_module->types, name.as.symbol));
-    if (head.tag == PAIR) internal = cons(internal, parameters);
+static Value rename_module_fields(Value items, Value parameters) {
     Value fields = nil();
     Value *tail = &fields;
-    for (Value items = rest(rest(form)); items.tag == PAIR; items = rest(items)) {
+    for (; items.tag == PAIR; items = rest(items)) {
         Value field = first(items);
         Value type = rewrite_module_type(first(rest(field)), parameters);
         *tail = cons(list2(first(field), type), nil());
         tail = &tail->as.pair->rest;
     }
-    return at_line(list2(symbol("declaim"), cons(symbol("%struct"), cons(internal, fields))),
-                   form.source_line);
+    return fields;
+}
+
+static Value rename_module_aggregate(Value form) {
+    int union_type = starts(form, "defunion");
+    Value head = module_aggregate_head(form);
+    Value name = head.tag == PAIR ? first(head) : head;
+    Value parameters = head.tag == PAIR ? rest(head) : nil();
+    Value internal = first(module_entry(current_module->types, name.as.symbol));
+    if (head.tag == PAIR) internal = cons(internal, parameters);
+    Value members = rest(rest(form)), body = nil();
+    if (union_type) {
+        Value *tail = &body;
+        for (; members.tag == PAIR; members = rest(members)) {
+            Value variant = first(members);
+            Value case_name = first(variant);
+            Value target = first(module_entry(current_module->cases, case_name.as.symbol));
+            *tail = cons(cons(target, rename_module_fields(rest(variant), parameters)), nil());
+            tail = &tail->as.pair->rest;
+        }
+    } else {
+        body = rename_module_fields(members, parameters);
+    }
+    Value spec = cons(symbol(union_type ? "%union" : "%struct"), cons(internal, body));
+    return at_line(list2(symbol("declaim"), spec), form.source_line);
 }
 
 static Value expand_local_module(LocalModule *module, MacroContext *context) {
     current_module = module;
-    module->functions = module->types = module->exports = module->aliases = module->selective = nil();
+    module->functions = module->types = module->cases = nil();
+    module->exports = module->aliases = module->selective = nil();
     index_module_functions(module);
     for (Value forms = module->forms; forms.tag == PAIR; forms = rest(forms))
         if (starts(first(forms), "import")) bind_module_import(module, first(forms));
@@ -3046,8 +3148,8 @@ static Value expand_local_module(LocalModule *module, MacroContext *context) {
             Value name = module_function_name(form);
             Value entry = module_entry(module->functions, name.as.symbol);
             form = at_line(cons(first(form), cons(first(entry), rest(rest(form)))), form.source_line);
-        } else if (starts(form, "defstruct")) {
-            form = rename_module_record(form);
+        } else if (starts(form, "defstruct") || starts(form, "defunion")) {
+            form = rename_module_aggregate(form);
         } else if (starts(form, "declaim")) {
             form = rename_module_declaration(form);
         }

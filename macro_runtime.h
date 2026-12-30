@@ -280,6 +280,7 @@ static EvalDefinition *eval_library_function(Value name, MacroContext *context);
 #ifdef NORN_COMPILER_DRIVER
 static Value resolve_module_function(Value form, Value name);
 static Value resolve_module_type(Value type);
+static Value resolve_module_match(Value form);
 static Value resolve_module_annotations(Value form);
 static void check_module_expanded_form(Value form);
 
@@ -568,7 +569,7 @@ static Value eval_form(Value form, EvalBinding *env, MacroContext *context) {
 static Value macroexpand_in(Value form, MacroContext *context) {
     while (form.tag == PAIR && first(form).tag == SYM) {
 #ifdef NORN_COMPILER_DRIVER
-        form = resolve_module_call(form);
+        form = resolve_module_match(resolve_module_call(form));
 #endif
         EvalDefinition *macro = find_definition(context->macros, first(form).as.symbol);
         if (!macro) break;
