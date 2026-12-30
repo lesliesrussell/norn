@@ -297,6 +297,55 @@ grep -F 'src/main.norn:2: note: macro called here' "$tmp/error" >/dev/null
 grep -F 'src/modules/report.norn:7: note: macro defined here' "$tmp/error" >/dev/null
 
 
+# Re-exporting a nominal type preserves identity and keeps operations private.
+cat > "$tmp/modules/src/modules/report.norn" <<'NORN'
+(export result create read-result wrap box make-box)
+(defstruct result (value fixnum))
+(defstruct (box element) (value element))
+(declaim (ftype (function (fixnum) result) create)
+         (ftype (function (result) fixnum) read-result))
+(defun create (n) (make-result n))
+(defun read-result (item) (result-value item))
+(defmacro wrap (x) `(read-result ,x))
+NORN
+cat > "$tmp/modules/src/modules/summary.norn" <<'NORN'
+(export result make-result)
+(defstruct result (value fixnum))
+NORN
+cat > "$tmp/modules/src/modules/api.norn" <<'NORN'
+(import (local report) :as report)
+(export (report:result :as report-result)
+        (report:create :as create)
+        (report:read-result :as value)
+        (report:wrap :as wrap)
+        (report:box :as boxed)
+        (report:make-box :as make-box))
+NORN
+cat > "$tmp/modules/src/main.norn" <<'NORN'
+(import (local api) :as api :only (report-result))
+(import (local summary) :as summary)
+(declaim (ftype (function (report-result) fixnum) extract))
+(defun extract (x) (api:value (the api:report-result x)))
+(declaim (ftype (function () (api:boxed fixnum)) boxed))
+(defun boxed () (api:make-box 9))
+(boxed)
+(prin1 (list (extract (api:create 42)) (api:wrap (api:create 17))))
+(terpri)
+NORN
+cp "$tmp/modules/src/main.norn" "$tmp/modules/main-good.norn"
+./nornc "$tmp/modules/src/main.norn" -o "$tmp/local-module-types"
+"$tmp/local-module-types" > "$tmp/modules/actual"
+printf '%s\n' '(42 17)' > "$tmp/modules/expected"
+cmp "$tmp/modules/expected" "$tmp/modules/actual"
+
+printf '%s\n' '(extract (summary:make-result 42))' >> "$tmp/modules/src/main.norn"
+reject_module_graph 'argument type mismatch'
+
+cp "$tmp/modules/main-good.norn" "$tmp/modules/src/main.norn"
+printf '%s\n' '(import (local report) :as report)' '(report:make-result 42)' >> "$tmp/modules/src/main.norn"
+reject_module_graph 'module report does not export make-result'
+
+
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"
 test "$(./nornc --version)" = "nornc $version"

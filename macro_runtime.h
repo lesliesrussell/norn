@@ -279,6 +279,8 @@ static EvalDefinition *eval_library_function(Value name, MacroContext *context);
 #endif
 #ifdef NORN_COMPILER_DRIVER
 static Value resolve_module_function(Value form, Value name);
+static Value resolve_module_type(Value type);
+static Value resolve_module_annotations(Value form);
 static void check_module_expanded_form(Value form);
 
 static Value resolve_module_call(Value form) {
@@ -632,6 +634,9 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
     if (form.tag != PAIR) return form;
     Value op = first(form), args = rest(form);
     size_t line = form_line(form);
+#ifdef NORN_COMPILER_DRIVER
+    if (word(op, "declare")) return resolve_module_annotations(form);
+#endif
     if (word(op, "quote") || word(op, "declaim") || word(op, "declare")) return form;
 #ifdef NORN_SEED_READER
     if (word(op, "%number-peer")) {
@@ -704,9 +709,14 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
         return expand_form(at_line(quasiquote(only_operand(form), 1), line), context, depth + 1);
     if (word(op, "unquote") || word(op, "unquote-splicing"))
         macro_fail(form, "unquote outside quasiquote", "put the expression inside a backquoted template");
-    if ((word(op, "sexp-to-function") || word(op, "the") || word(op, "checked-list")) && args.tag == PAIR)
-        return at_line(cons(op, cons(first(args),
-                       expand_sequence(rest(args), context, depth + 1))), line);
+    if ((word(op, "sexp-to-function") || word(op, "the") || word(op, "checked-list") ||
+         word(op, "checked-record")) && args.tag == PAIR) {
+        Value type = first(args);
+#ifdef NORN_COMPILER_DRIVER
+        type = resolve_module_type(type);
+#endif
+        return at_line(cons(op, cons(type, expand_sequence(rest(args), context, depth + 1))), line);
+    }
     if (word(op, "function")) {
         Value target = only_operand(form);
 #ifdef NORN_COMPILER_DRIVER

@@ -2569,6 +2569,7 @@ typedef struct LocalModule {
     struct LocalModule *ready_next;
     Value forms;
     Value functions;
+    Value types;
     Value exports;
     Value aliases;
     Value selective;
@@ -2710,10 +2711,7 @@ static LocalModule *find_local_module(Value name) {
     fail("missing loaded module");
 }
 
-static Value resolve_module_function(Value form, Value name) {
-    if (!current_module || name.tag != SYM) return name;
-    /* The evaluator synthesizes unlocated operators such as quasiquote's cons. */
-    if (evaluating_macro && !name.source_line) return name;
+static Value lookup_module_name(Value form, Value name, const char *kind) {
     const LocalModule *scope = current_module;
     size_t file_id = name.source_line >> 32;
     if (file_id) {
@@ -2733,7 +2731,11 @@ static Value resolve_module_function(Value form, Value name) {
                 continue;
             LocalModule *module = find_local_module(first(rest(alias)));
             Value entry = module_entry(module->exports, colon + 1);
-            if (entry.tag == PAIR) return first(entry);
+            if (entry.tag == PAIR) {
+                if (kind && !word(first(rest(entry)), kind))
+                    module_error(form, "exported name has the wrong kind for this use");
+                return entry;
+            }
             SourceLocation location = source_location(form.source_line);
             fprintf(stderr, "%s:%zu: module %s does not export %s\n",
                     location.path, location.line,
@@ -2743,10 +2745,68 @@ static Value resolve_module_function(Value form, Value name) {
         }
         module_error(form, "unknown local module qualifier");
     }
-    Value entry = module_entry(scope->functions, name.as.symbol);
-    if (entry.tag == PAIR) return first(entry);
+    Value entry = module_entry(strcmp(kind, "type") == 0 ? scope->types : scope->functions,
+                               name.as.symbol);
+    if (entry.tag == PAIR) return entry;
     entry = module_entry(scope->selective, name.as.symbol);
-    return entry.tag == PAIR ? first(entry) : name;
+    if (entry.tag == PAIR && word(first(rest(rest(entry))), kind)) return entry;
+    return nil();
+}
+
+static Value resolve_module_function(Value form, Value name) {
+    if (!current_module || name.tag != SYM) return name;
+    /* The evaluator synthesizes unlocated operators such as quasiquote's cons. */
+    if (evaluating_macro && !name.source_line) return name;
+    Value binding = lookup_module_name(form, name, "callable");
+    return binding.tag == PAIR ? first(binding) : name;
+}
+
+static Value rewrite_module_type(Value type, Value bound) {
+    if (!current_module) return type;
+    if (type.tag == SYM) {
+        if (type.as.symbol[0] == ':') return type;
+        for (Value vars = bound; vars.tag == PAIR; vars = rest(vars))
+            if (word(first(vars), type.as.symbol)) return type;
+        Value binding = lookup_module_name(type, type, "type");
+        return binding.tag == PAIR ? at_line(first(binding), type.source_line) : type;
+    }
+    if (type.tag != PAIR) return type;
+    if (starts(type, "forall") && rest(type).tag == PAIR && rest(rest(type)).tag == PAIR) {
+        Value variables = first(rest(type));
+        if ((variables.tag != PAIR && variables.tag != NIL) ||
+            rest(rest(rest(type))).tag != NIL) return type;
+        return at_line(list3(first(type), variables,
+                            rewrite_module_type(first(rest(rest(type))), concatenate(variables, bound))),
+                       type.source_line);
+    }
+    Value result = nil();
+    Value *tail = &result;
+    for (Value items = type; items.tag == PAIR; items = rest(items)) {
+        *tail = cons(rewrite_module_type(first(items), bound), nil());
+        tail = &tail->as.pair->rest;
+    }
+    return at_line(result, type.source_line);
+}
+
+static Value resolve_module_type(Value type) {
+    return rewrite_module_type(type, nil());
+}
+
+static Value resolve_module_annotations(Value form) {
+    if (!current_module) return form;
+    Value result = cons(first(form), nil());
+    Value *tail = &result.as.pair->rest;
+    for (Value specs = rest(form); specs.tag == PAIR; specs = rest(specs)) {
+        Value spec = first(specs);
+        if (starts(spec, "type") && rest(spec).tag == PAIR) {
+            Value args = rest(spec);
+            spec = at_line(cons(first(spec), cons(resolve_module_type(first(args)), rest(args))),
+                           spec.source_line);
+        }
+        *tail = cons(spec, nil());
+        tail = &tail->as.pair->rest;
+    }
+    return at_line(result, form.source_line);
 }
 
 static Value module_function_name(Value form) {
@@ -2768,19 +2828,75 @@ static void check_module_expanded_form(Value form) {
         module_error(form, "macro-generated top-level definitions are not supported in modules yet");
 }
 
+static Value module_aggregate_name(Value left, Value right) {
+    Value separator[] = {left, symbol("-")};
+    Value joined[] = {prim_join_names(separator), right};
+    return prim_join_names(joined);
+}
+
+static void add_module_callable(LocalModule *module, Value form, Value name, Value target) {
+    if (strchr(name.as.symbol, ':'))
+        module_error(form, "a module definition needs an unqualified name");
+    if (module_entry(module->functions, name.as.symbol).tag != NIL)
+        module_error(form, "duplicate callable definition in module");
+    module->functions = cons(list2(name, target), module->functions);
+}
+
+static void add_module_record_operation(LocalModule *module, Value form,
+                                        Value prefix, Value suffix,
+                                        Value internal_prefix, Value internal_suffix) {
+    Value name = module_aggregate_name(prefix, suffix);
+    Value target = module_aggregate_name(internal_prefix, internal_suffix);
+    add_module_callable(module, form, name, target);
+}
+
+static Value module_record_head(Value form) {
+    Value args = rest(form);
+    if (args.tag != PAIR)
+        module_error(form, "expected a record name");
+    Value head = first(args);
+    if (head.tag != SYM && (head.tag != PAIR || first(head).tag != SYM))
+        module_error(form, "expected a record name or a parameterized record name");
+    return head;
+}
+
+static void index_module_record(LocalModule *module, Value form) {
+    Value head = module_record_head(form);
+    Value name = head.tag == PAIR ? first(head) : head;
+    if (strchr(name.as.symbol, ':'))
+        module_error(form, "a module type needs an unqualified name");
+    if (module_entry(module->types, name.as.symbol).tag != NIL)
+        module_error(form, "duplicate nominal type in module");
+    static const char *const reserved[] = {"array-of", "list-of", "function", "mut", "move",
+        "fixnum", "integer", "float", "boolean", "symbol", "string", "list", "sexp",
+        "forall", "file", "t"};
+    for (size_t i = 0; i < sizeof(reserved) / sizeof(*reserved); ++i)
+        if (word(name, reserved[i])) module_error(form, "record name conflicts with a built-in type");
+    Value internal = prim_gensym(NULL);
+    module->types = cons(list2(name, internal), module->types);
+    Value make = symbol("make"), copy = symbol("copy"), predicate = symbol("p");
+    add_module_record_operation(module, form, make, name, make, internal);
+    add_module_record_operation(module, form, copy, name, copy, internal);
+    add_module_record_operation(module, form, name, predicate, internal, predicate);
+    for (Value fields = rest(rest(form)); fields.tag == PAIR; fields = rest(fields)) {
+        Value field = first(fields);
+        if (field.tag != PAIR || first(field).tag != SYM || rest(field).tag != PAIR ||
+            rest(rest(field)).tag != NIL)
+            module_error(form, "expected a record field of the form (NAME TYPE)");
+        Value field_name = first(field);
+        add_module_record_operation(module, form, name, field_name, internal, field_name);
+    }
+}
+
 static void index_module_functions(LocalModule *module) {
     for (Value forms = module->forms; forms.tag == PAIR; forms = rest(forms)) {
         Value form = first(forms);
-        if (!starts(form, "defun") && !starts(form, "defmacro")) {
+        if (starts(form, "defstruct"))
+            index_module_record(module, form);
+        else if (starts(form, "defun") || starts(form, "defmacro"))
+            add_module_callable(module, form, module_function_name(form), prim_gensym(NULL));
+        else
             check_module_expanded_form(form);
-            continue;
-        }
-        Value name = module_function_name(form);
-        if (strchr(name.as.symbol, ':'))
-            module_error(form, "a module definition needs an unqualified name");
-        if (module_entry(module->functions, name.as.symbol).tag != NIL)
-            module_error(form, "duplicate function or macro definition in module");
-        module->functions = cons(list2(name, prim_gensym(NULL)), module->functions);
     }
 }
 
@@ -2828,6 +2944,7 @@ static void bind_module_import(LocalModule *module, Value form) {
         }
         Value prior = module_entry(module->selective, name.as.symbol);
         if (module_entry(module->functions, name.as.symbol).tag != NIL ||
+            module_entry(module->types, name.as.symbol).tag != NIL ||
             (prior.tag != NIL && !word(first(prior), first(entry).as.symbol))) {
             Value origin = prior.tag == PAIR ? first(rest(prior)) : symbol(module->name);
             fprintf(stderr, "%s:%zu: import %s conflicts between %s and %s\n",
@@ -2836,20 +2953,36 @@ static void bind_module_import(LocalModule *module, Value form) {
             norn_exit(1);
         }
         if (prior.tag == NIL)
-            module->selective = cons(list3(name, first(entry), target_name), module->selective);
+            module->selective = cons(cons(name, cons(first(entry), list2(target_name, first(rest(entry))))),
+                                     module->selective);
     }
 }
 
 static void collect_module_exports(LocalModule *module, Value form) {
     for (Value names = rest(form); names.tag == PAIR; names = rest(names)) {
-        Value name = first(names);
+        Value name = first(names), binding = nil(), kind = nil();
+        if (name.tag == PAIR) {
+            Value target = first(name), options = rest(name);
+            if (target.tag != SYM || !strchr(target.as.symbol, ':') || target.as.symbol[0] == ':' ||
+                !starts(options, ":as") || rest(options).tag != PAIR || rest(rest(options)).tag != NIL)
+                module_error(form, "expected a re-export of the form (alias:name :as NAME)");
+            name = first(rest(options));
+            binding = lookup_module_name(form, target, NULL);
+            kind = first(rest(binding));
+        } else if (name.tag == SYM) {
+            Value callable = module_entry(module->functions, name.as.symbol);
+            Value type = module_entry(module->types, name.as.symbol);
+            if (callable.tag == PAIR && type.tag == PAIR)
+                module_error(form, "export name is shared by a type and a callable");
+            binding = callable.tag == PAIR ? callable : type;
+            kind = symbol(callable.tag == PAIR ? "callable" : "type");
+        }
         if (name.tag != SYM || strchr(name.as.symbol, ':'))
             module_error(form, "expected an unqualified name in export");
-        Value binding = module_entry(module->functions, name.as.symbol);
-        if (binding.tag == NIL) module_error(form, "export names an undefined local function or macro");
+        if (binding.tag != PAIR) module_error(form, "export names an undefined local definition");
         if (module_entry(module->exports, name.as.symbol).tag != NIL)
             module_error(form, "duplicate exported name");
-        module->exports = cons(list2(name, first(binding)), module->exports);
+        module->exports = cons(list3(name, first(binding), kind), module->exports);
     }
 }
 
@@ -2870,24 +3003,41 @@ static Value rename_module_declaration(Value form) {
             *name_tail = cons(first(entry), nil());
             name_tail = &name_tail->as.pair->rest;
         }
-        *tail = cons(cons(first(spec), cons(first(args), names)), nil());
+        *tail = cons(cons(first(spec), cons(resolve_module_type(first(args)), names)), nil());
         tail = &tail->as.pair->rest;
     }
     return at_line(cons(first(form), specifications), form.source_line);
 }
 
+static Value rename_module_record(Value form) {
+    Value head = module_record_head(form);
+    Value name = head.tag == PAIR ? first(head) : head;
+    Value parameters = head.tag == PAIR ? rest(head) : nil();
+    Value internal = first(module_entry(current_module->types, name.as.symbol));
+    if (head.tag == PAIR) internal = cons(internal, parameters);
+    Value fields = nil();
+    Value *tail = &fields;
+    for (Value items = rest(rest(form)); items.tag == PAIR; items = rest(items)) {
+        Value field = first(items);
+        Value type = rewrite_module_type(first(rest(field)), parameters);
+        *tail = cons(list2(first(field), type), nil());
+        tail = &tail->as.pair->rest;
+    }
+    return at_line(list2(symbol("declaim"), cons(symbol("%struct"), cons(internal, fields))),
+                   form.source_line);
+}
+
 static Value expand_local_module(LocalModule *module, MacroContext *context) {
     current_module = module;
-    module->functions = module->exports = module->aliases = module->selective = nil();
+    module->functions = module->types = module->exports = module->aliases = module->selective = nil();
     index_module_functions(module);
+    for (Value forms = module->forms; forms.tag == PAIR; forms = rest(forms))
+        if (starts(first(forms), "import")) bind_module_import(module, first(forms));
     Value program = nil();
     Value *tail = &program;
     for (Value forms = module->forms; forms.tag == PAIR; forms = rest(forms)) {
         Value form = first(forms);
-        if (starts(form, "import")) {
-            bind_module_import(module, form);
-            continue;
-        }
+        if (starts(form, "import")) continue;
         if (starts(form, "export")) {
             collect_module_exports(module, form);
             continue;
@@ -2896,6 +3046,8 @@ static Value expand_local_module(LocalModule *module, MacroContext *context) {
             Value name = module_function_name(form);
             Value entry = module_entry(module->functions, name.as.symbol);
             form = at_line(cons(first(form), cons(first(entry), rest(rest(form)))), form.source_line);
+        } else if (starts(form, "defstruct")) {
+            form = rename_module_record(form);
         } else if (starts(form, "declaim")) {
             form = rename_module_declaration(form);
         }

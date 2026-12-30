@@ -8,8 +8,11 @@ and macros can be explicitly exported. A literal function or macro reference
 introduced by expansion resolves in its source module. A caller expression
 passed through expansion keeps its original scope. Errors during evaluation
 of an imported macro show the call and definition locations. Forms retain
-their source locations through later type checking. Module globals, nominal
-types, re-exports, and external packages are still pending.
+their source locations through later type checking. Nominal record types,
+including parameterized records, and callable names can be re-exported
+without changing their identities. Constructors, readers, predicates, and
+copy operations each need their own export. Module globals, tagged unions,
+and external packages are still pending.
 
 ## Project layout
 
