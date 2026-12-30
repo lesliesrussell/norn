@@ -197,9 +197,50 @@ reject_module_graph 'src/modules/format.norn:2: circular import: report -> forma
 printf '%s\n' '(defun' > "$tmp/modules/src/modules/format.norn"
 reject_module_graph 'src/modules/format.norn:2: unterminated list'
 
-printf '%s\n' '(defun render () 42)' > "$tmp/modules/src/modules/format.norn"
-printf '%s\n' '(import (local format) :as other-format)' >> "$tmp/modules/src/main.norn"
-reject_module_graph 'src/main.norn:2: local module name resolution is not implemented'
+cat > "$tmp/modules/src/modules/format.norn" <<'NORN'
+(export offset)
+(prin1 'shared-ready)
+(terpri)
+(declaim (ftype (function (fixnum) fixnum) offset))
+(defun offset (x) (+ x 1))
+NORN
+cat > "$tmp/modules/src/modules/report.norn" <<'NORN'
+(import (local format) :only (offset))
+(export render)
+(defun helper (x) (* x 2))
+(declaim (ftype (function (fixnum) fixnum) helper render))
+(defun render (x) (helper (offset x)))
+(prin1 'report-ready)
+(terpri)
+NORN
+cat > "$tmp/modules/src/modules/summary.norn" <<'NORN'
+(import (local format) :as fmt)
+(export render)
+(declaim (ftype (function (fixnum) fixnum) helper render))
+(defun helper (x) (* x 3))
+(defun render (x) (helper (fmt:offset x)))
+(prin1 'summary-ready)
+(terpri)
+NORN
+cat > "$tmp/modules/src/main.norn" <<'NORN'
+(import (local report) :as report)
+(import (local summary) :only (render))
+(prin1 (list (report:render 6) (render 6) (funcall #'report:render 2) 'report:helper))
+(terpri)
+NORN
+./nornc "$tmp/modules/src/main.norn" -o "$tmp/local-modules"
+"$tmp/local-modules" > "$tmp/modules/actual"
+printf '%s\n' shared-ready report-ready summary-ready '(14 21 6 report:helper)' > "$tmp/modules/expected"
+cmp "$tmp/modules/expected" "$tmp/modules/actual"
+
+printf '%s\n' '(report:helper 42)' >> "$tmp/modules/src/main.norn"
+reject_module_graph 'src/main.norn:5: module report does not export helper'
+
+cat > "$tmp/modules/src/main.norn" <<'NORN'
+(import (local report) :only (render))
+(import (local summary) :only (render))
+NORN
+reject_module_graph 'src/main.norn:2: import render conflicts between report and summary'
 
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"

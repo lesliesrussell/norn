@@ -1,9 +1,13 @@
 # Norn modules, libraries, and packages
 
-The released compiler accepts a single source file. The development branch
-can discover a project manifest and validate the local import graph from a
-file input. Import and export resolution, initialization, and lockfile
-verification are still pending.
+The released compiler accepts a single source file. On `feature/modules`,
+a project can import and call functions from local modules using a qualifier
+or `:only`. Modules can declare function types with `declaim` and `ftype`.
+Each imported module initializes once before its importers. This first slice
+supports explicit exports of local functions. Re-exports, module globals,
+macros, nominal types, and external packages are still pending. Errors
+during module loading and name resolution use the importing file. Later
+compiler diagnostics still use the entry file.
 
 ## Project layout
 

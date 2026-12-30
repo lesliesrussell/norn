@@ -17,7 +17,7 @@ extern void norn_entry(Env *);
 
 extern char **environ;
 static void remove_temps(void);
-static void check_local_module_graph(Value forms);
+static Value expand_project_program(Value forms);
 static void free_local_module_graph(void);
 #endif
 
@@ -2118,11 +2118,11 @@ Value *nr_read_sexp(void) {
 struct Pair *nr_expand_program_word(struct Pair *forms) {
     ValueBuilder builder;
     start_building_values(&builder);
-    Value source = list_as_sexp(forms);
 #ifdef NORN_COMPILER_DRIVER
-    check_local_module_graph(source);
+    Value value = expand_project_program(list_as_sexp(forms));
+#else
+    Value value = expand_program(list_as_sexp(forms));
 #endif
-    Value value = expand_program(source);
     retain_value(value);
     finish_building_values(&builder);
     nr_mixed_list_release(forms);
@@ -2563,12 +2563,24 @@ typedef struct LocalModule {
     char path[PATH_MAX];
     struct LocalModule *next;
     struct LocalModule *parent;
+    struct LocalModule *ready_next;
+    Value forms;
+    Value functions;
+    Value exports;
+    Value aliases;
+    Value selective;
     int loaded;
 } LocalModule;
 
 static LocalModule *local_modules;
+static LocalModule *current_module;
+static LocalModule *ready_modules;
+static LocalModule **ready_tail = &ready_modules;
 
 static void free_local_module_graph(void) {
+    current_module = NULL;
+    ready_modules = NULL;
+    ready_tail = &ready_modules;
     while (local_modules) {
         LocalModule *module = local_modules;
         local_modules = module->next;
@@ -2641,9 +2653,12 @@ static void visit_local_module(Value form, Value name, LocalModule *parent,
         tail = &tail->as.pair->rest;
     }
     fclose(file);
+    module->forms = forms;
     visit_local_imports(forms, module, depth + 1, first_import);
     source_filename = importer;
     module->loaded = 1;
+    *ready_tail = module;
+    ready_tail = &module->ready_next;
 }
 
 static void visit_local_imports(Value forms, LocalModule *parent, size_t depth,
@@ -2665,13 +2680,236 @@ static void visit_local_imports(Value forms, LocalModule *parent, size_t depth,
     }
 }
 
-static void check_local_module_graph(Value forms) {
-    if (!project_root[0]) return;
+static Value module_entry(Value table, const char *name) {
+    for (; table.tag == PAIR; table = rest(table)) {
+        Value entry = first(table);
+        if (word(first(entry), name)) return rest(entry);
+    }
+    return nil();
+}
+
+static LocalModule *find_local_module(Value name) {
+    for (LocalModule *module = local_modules; module; module = module->next)
+        if (word(name, module->name)) return module;
+    fail("missing loaded module");
+}
+
+static Value resolve_module_function(Value form, Value name) {
+    if (!current_module || name.tag != SYM) return name;
+    const char *colon = strchr(name.as.symbol, ':');
+    if (colon && colon != name.as.symbol) {
+        for (Value aliases = current_module->aliases; aliases.tag == PAIR; aliases = rest(aliases)) {
+            Value alias = first(aliases);
+            const char *prefix = first(alias).as.symbol;
+            size_t length = (size_t)(colon - name.as.symbol);
+            if (strlen(prefix) != length || memcmp(prefix, name.as.symbol, length) != 0)
+                continue;
+            LocalModule *module = find_local_module(first(rest(alias)));
+            Value entry = module_entry(module->exports, colon + 1);
+            if (entry.tag == PAIR) return first(entry);
+            fprintf(stderr, "%s:%zu: module %s does not export %s\n",
+                    source_filename, form.source_line ? form.source_line : 1,
+                    module->name, colon + 1);
+            norn_exit(1);
+        }
+        module_error(form, "unknown local module qualifier");
+    }
+    Value entry = module_entry(current_module->functions, name.as.symbol);
+    if (entry.tag == PAIR) return first(entry);
+    entry = module_entry(current_module->selective, name.as.symbol);
+    return entry.tag == PAIR ? first(entry) : name;
+}
+
+static Value module_function_name(Value form) {
+    Value args = rest(form);
+    if (args.tag != PAIR || first(args).tag != SYM)
+        module_error(form, "expected a function name");
+    return first(args);
+}
+
+static void check_module_expanded_form(Value form) {
+    if (!current_module || form.tag != PAIR) return;
+    Value op = first(form);
+    if (word(op, "defmacro") || word(op, "defvar") || word(op, "defparameter") ||
+        word(op, "%struct") || word(op, "%union") ||
+        word(op, "defstruct") || word(op, "defunion"))
+        module_error(form, "this definition is not supported in local module projects yet");
+    if (word(op, "defun") && module_function_name(form).as.symbol[0] != '\001')
+        module_error(form, "macro-generated top-level function definitions are not supported in modules yet");
+}
+
+static void index_module_functions(LocalModule *module) {
+    for (Value forms = module->forms; forms.tag == PAIR; forms = rest(forms)) {
+        Value form = first(forms);
+        if (!starts(form, "defun")) {
+            check_module_expanded_form(form);
+            continue;
+        }
+        Value name = module_function_name(form);
+        if (strchr(name.as.symbol, ':'))
+            module_error(form, "a module definition needs an unqualified name");
+        if (module_entry(module->functions, name.as.symbol).tag != NIL)
+            module_error(form, "duplicate function definition in module");
+        module->functions = cons(list2(name, prim_gensym(NULL)), module->functions);
+    }
+}
+
+static void bind_module_import(LocalModule *module, Value form) {
+    Value args = rest(form);
+    Value target_name = first(rest(first(args)));
+    LocalModule *target = find_local_module(target_name);
+    Value alias = nil(), names = nil();
+    int selective = 0;
+    for (Value options = rest(args); options.tag == PAIR;) {
+        Value option = first(options);
+        options = rest(options);
+        if (options.tag != PAIR) module_error(form, "missing local import option value");
+        Value value = first(options);
+        options = rest(options);
+        if (word(option, ":as") && alias.tag == NIL && valid_local_module_name(value))
+            alias = value;
+        else if (word(option, ":only") && !selective && (value.tag == PAIR || value.tag == NIL)) {
+            names = value;
+            selective = 1;
+        } else
+            module_error(form, "expected :as ALIAS or :only (FUNCTION ...) on local import");
+    }
+    if (!selective && alias.tag == NIL) alias = target_name;
+    if (alias.tag != NIL) {
+        Value prior = module_entry(module->aliases, alias.as.symbol);
+        if (prior.tag == PAIR && !word(first(prior), target->name)) {
+            fprintf(stderr, "%s:%zu: module alias %s conflicts between %s and %s\n",
+                    source_filename, form.source_line, alias.as.symbol,
+                    first(prior).as.symbol, target->name);
+            norn_exit(1);
+        }
+        if (prior.tag == NIL)
+            module->aliases = cons(list2(alias, target_name), module->aliases);
+    }
+    for (; names.tag == PAIR; names = rest(names)) {
+        Value name = first(names);
+        if (name.tag != SYM) module_error(form, "expected a function name in :only");
+        Value entry = module_entry(target->exports, name.as.symbol);
+        if (entry.tag == NIL) {
+            fprintf(stderr, "%s:%zu: module %s does not export %s\n",
+                    source_filename, form.source_line, target->name, name.as.symbol);
+            norn_exit(1);
+        }
+        Value prior = module_entry(module->selective, name.as.symbol);
+        if (module_entry(module->functions, name.as.symbol).tag != NIL ||
+            (prior.tag != NIL && !word(first(prior), first(entry).as.symbol))) {
+            Value origin = prior.tag == PAIR ? first(rest(prior)) : symbol(module->name);
+            fprintf(stderr, "%s:%zu: import %s conflicts between %s and %s\n",
+                    source_filename, form.source_line, name.as.symbol,
+                    origin.as.symbol, target->name);
+            norn_exit(1);
+        }
+        if (prior.tag == NIL)
+            module->selective = cons(list3(name, first(entry), target_name), module->selective);
+    }
+}
+
+static void collect_module_exports(LocalModule *module, Value form) {
+    for (Value names = rest(form); names.tag == PAIR; names = rest(names)) {
+        Value name = first(names);
+        if (name.tag != SYM || strchr(name.as.symbol, ':'))
+            module_error(form, "expected an unqualified function name in export");
+        Value binding = module_entry(module->functions, name.as.symbol);
+        if (binding.tag == NIL) module_error(form, "export names an undefined local function");
+        if (module_entry(module->exports, name.as.symbol).tag != NIL)
+            module_error(form, "duplicate exported name");
+        module->exports = cons(list2(name, first(binding)), module->exports);
+    }
+}
+
+static Value rename_module_declaration(Value form) {
+    Value specifications = nil();
+    Value *tail = &specifications;
+    for (Value entries = rest(form); entries.tag == PAIR; entries = rest(entries)) {
+        Value spec = first(entries);
+        if (!starts(spec, "ftype") || rest(spec).tag != PAIR)
+            module_error(form, "only ftype declarations are supported in local modules yet");
+        Value args = rest(spec);
+        Value names = nil();
+        Value *name_tail = &names;
+        for (Value cursor = rest(args); cursor.tag == PAIR; cursor = rest(cursor)) {
+            Value name = first(cursor);
+            Value entry = name.tag == SYM ? module_entry(current_module->functions, name.as.symbol) : nil();
+            if (entry.tag != PAIR) module_error(form, "ftype must name a function defined in this module");
+            *name_tail = cons(first(entry), nil());
+            name_tail = &name_tail->as.pair->rest;
+        }
+        *tail = cons(cons(first(spec), cons(first(args), names)), nil());
+        tail = &tail->as.pair->rest;
+    }
+    return at_line(cons(first(form), specifications), form.source_line);
+}
+
+static Value expand_local_module(LocalModule *module, MacroContext *context) {
+    current_module = module;
+    module->functions = module->exports = module->aliases = module->selective = nil();
+    index_module_functions(module);
+    Value program = nil();
+    Value *tail = &program;
+    for (Value forms = module->forms; forms.tag == PAIR; forms = rest(forms)) {
+        Value form = first(forms);
+        if (starts(form, "import")) {
+            bind_module_import(module, form);
+            continue;
+        }
+        if (starts(form, "export")) {
+            collect_module_exports(module, form);
+            continue;
+        }
+        if (starts(form, "defun")) {
+            Value name = module_function_name(form);
+            Value entry = module_entry(module->functions, name.as.symbol);
+            form = at_line(cons(first(form), cons(first(entry), rest(rest(form)))), form.source_line);
+        } else if (starts(form, "declaim")) {
+            form = rename_module_declaration(form);
+        }
+        *tail = cons(form, nil());
+        tail = &tail->as.pair->rest;
+    }
+    Value installation;
+    Value expanded = expand_program_forms(program, context, &installation);
+    if (installation.tag != NIL) module_error(installation, "macroexpand is not supported in local modules yet");
+    for (Value declarations = expanded; declarations.tag == PAIR; declarations = rest(declarations)) {
+        Value form = first(declarations);
+        if (starts(form, "export") || starts(form, "import"))
+            module_error(form, "module declarations must be written at top level");
+    }
+    current_module = NULL;
+    return expanded;
+}
+
+static Value expand_project_program(Value forms) {
+    if (!project_root[0]) return expand_program(forms);
     Value first_import = nil();
     visit_local_imports(forms, NULL, 0, &first_import);
+    if (first_import.tag == NIL) return expand_program(forms);
+
+    const char *entry_path = source_filename;
+    LocalModule entry = {.name = "entry", .forms = forms};
+    *ready_tail = &entry;
+    MacroContext *context = macro_context(1);
+    Value program = nil();
+    Value *tail = &program;
+    for (LocalModule *module = ready_modules; module; module = module->ready_next) {
+        source_filename = module == &entry ? entry_path : module->path;
+        Value expanded = expand_local_module(module, context);
+        for (; expanded.tag == PAIR; expanded = rest(expanded)) {
+            *tail = cons(first(expanded), nil());
+            tail = &tail->as.pair->rest;
+        }
+    }
+    source_filename = entry_path;
+#ifndef NORN_ARCHIVED_MACROS
+    program = include_core_library(program, context);
+#endif
+    destroy_macro_context(context);
     free_local_module_graph();
-    if (first_import.tag != NIL)
-        module_error(first_import, "local module name resolution is not implemented");
+    return program;
 }
 
 int main(int argc, char **argv) {
