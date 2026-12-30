@@ -497,8 +497,8 @@ cat > "$package_project/src/main.norn" <<'NORN'
 (prin1 (list (json:encode 41) (encode 16) (support:render 1)))
 (terpri)
 NORN
-digest=$(python3 tests/package-digest.py "$vendor")
-codec_digest=$(python3 tests/package-digest.py "$transitive")
+digest=$(python3 tools/package_digest.py "$vendor")
+codec_digest=$(python3 tools/package_digest.py "$transitive")
 cat > "$package_project/norn.lock" <<NORN
 (lock (format 1)
   (packages
@@ -547,6 +547,8 @@ mv "$package_project/main-original" "$package_project/src/main.norn"
 
 printf '%s\n' '; local edit' >> "$vendor_modules/support.norn"
 reject_locked_package 'vendored package content digest does not match norn.lock'
+
+python3 tests/package-add.py
 
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"

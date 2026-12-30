@@ -19,7 +19,8 @@ be read and assigned through qualified or selective imports and re-exports.
 Aliases share the defining binding. Local lexical variables shadow
 unqualified imports. External imports build from a verified on-disk lock,
 including short public names, grouped imports, and transitive dependencies.
-Dependency fetching and lockfile generation are still pending.
+The checkout's `tools/norn add` command can vendor an exact Git release
+and generate the matching lockfile.
 
 ## Project layout
 
@@ -161,15 +162,31 @@ listed as dependencies in its package manifest.
 
 ### Adding a dependency
 
-`norn add standard:json` finds the package, verifies that it publishes
-`json`, and resolves the dependency graph. It updates `norn.project`,
-`norn.lock`, and `packages/` together. A failed resolution or update
-leaves the previous project state intact. The command prints the import
-form and leaves source files as written.
+Run the checkout's `tools/norn` from the project or one of its subdirectories.
+This command adds the package that publishes `standard:json`.
 
-An explicit Git source supports projects without a registry. A registry
-can later supply the source for a bare package name. Both routes record
-the same source and content information in the lockfile.
+```sh
+/path/to/norn/tools/norn add standard:json \
+  --source https://example.org/standard.git --version 0.4.0
+```
+
+The command fetches the Git tag `v0.4.0`, verifies that the manifest names
+the expected release and publishes `json`, and resolves its exact-version
+dependencies. The source can also be a local Git repository. Any local
+source specified by a package manifest must be an absolute path.
+Existing pins are verified against the vendored trees and kept even if an
+upstream tag has moved. A conflicting requirement reports the chains that
+brought it in.
+
+The command stages downloads, manifest edits, and the updated lockfile
+inside the project. Resolution failures leave the project intact, and a
+publication error rolls back the changes already applied. Existing
+manifest comments and source code are preserved. After success the command
+prints `(import standard:json :as json)`. The root manifest, lockfile, and
+vendored files can then be committed for an offline build.
+
+The registry-backed shorthand `norn add standard:json`, version ranges,
+and dependency upgrades are separate features.
 
 ## Imports and exports
 
@@ -250,8 +267,7 @@ serially before merging `feature/modules`.
 
 ## Questions to settle in the design
 
-- The version range grammar and command-line
-  syntax for an explicit source when adding a dependency.
+- The version range grammar and registry source discovery.
 - The declaration and lockfile behavior for explicit local overrides.
 
 A binary library ABI, registry protocol, and automatic dependency fetching

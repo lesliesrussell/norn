@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Manage Norn project dependencies."""
+
+import argparse
+from dataclasses import dataclass
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+from package_digest import tree_digest
+
+
+class Symbol(str):
+    pass
+
+
+class Form(list):
+    close = None
+
+
+TOKEN = re.compile(r'\s+|;[^\n]*|[()]|"(?:[^"\\]|\\[\s\S])*"|[a-zA-Z0-9_:.-]+')
+NAME = re.compile(r"[a-z][a-z0-9_-]*")
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?")
+COMMIT = re.compile(r"[0-9a-f]{40}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def parse(text):
+    stack = [Form()]
+    cursor = 0
+    while cursor < len(text):
+        token = TOKEN.match(text, cursor)
+        if token is None:
+            raise ValueError(f"unsupported project syntax at line {text.count(chr(10), 0, cursor) + 1}")
+        value = token.group()
+        cursor = token.end()
+        if value[0].isspace() or value.startswith(";"):
+            continue
+        if value == "(":
+            if len(stack) > 1024:
+                raise ValueError("metadata nesting is too deep")
+            stack.append(Form())
+        elif value == ")":
+            if len(stack) == 1:
+                raise ValueError("unexpected closing parenthesis in metadata")
+            form = stack.pop()
+            form.close = token.start()
+            stack[-1].append(form)
+        elif value.startswith('"'):
+            stack[-1].append(re.sub(r"\\([\s\S])", r"\1", value[1:-1]))
+        elif value.isascii() and value.isdigit():
+            stack[-1].append(int(value))
+        else:
+            stack[-1].append(Symbol(value.lower()))
+    if len(stack) != 1 or len(stack[0]) != 1 or not isinstance(stack[0][0], Form):
+        raise ValueError("expected one complete metadata form")
+    return stack[0][0]
+
+
+def render(value):
+    if isinstance(value, list):
+        return "(" + " ".join(map(render, value)) + ")"
+    if isinstance(value, Symbol) or isinstance(value, int):
+        return str(value)
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def named_forms(forms):
+    entries = {}
+    for form in forms:
+        if not isinstance(form, list) or not form or not isinstance(form[0], Symbol):
+            raise ValueError("expected a named metadata form")
+        if form[0] in entries:
+            raise ValueError(f"duplicate metadata name {form[0]}")
+        entries[form[0]] = form
+    return entries
+
+
+def properties(items, keys):
+    if len(items) % 2:
+        raise ValueError("expected a value for each package metadata property")
+    result = {}
+    for key, value in zip(items[::2], items[1::2]):
+        if not isinstance(key, Symbol) or key not in keys or key in result:
+            raise ValueError(f"unknown or duplicate package metadata property {key}")
+        result[key] = value
+    if result.keys() != set(keys):
+        missing = ", ".join(sorted(set(keys) - result.keys()))
+        raise ValueError(f"missing package metadata properties {missing}")
+    return result
+
+
+def quoted(value):
+    return type(value) is str and bool(value) and "\0" not in value
+
+
+def source_url(source):
+    if (not isinstance(source, list) or len(source) < 2 or
+            source[0] != Symbol("git") or not isinstance(source[0], Symbol) or not quoted(source[1])):
+        raise ValueError("expected a Git source")
+    return source[1]
+
+
+@dataclass(frozen=True)
+class Dependency:
+    name: str
+    version: str
+    source: str
+
+    def form(self):
+        return [Symbol(self.name), Symbol(":version"), self.version,
+                Symbol(":source"), [Symbol("git"), self.source]]
+
+
+def dependencies(declarations):
+    result = {}
+    for name, declaration in named_forms(declarations).items():
+        options = properties(declaration[1:], (":version", ":source"))
+        version, source = options[":version"], options[":source"]
+        if not NAME.fullmatch(name) or name == "local" or not quoted(version) or not VERSION.fullmatch(version):
+            raise ValueError(f"{name}: expected a package name and an exact version")
+        if not isinstance(source, list) or len(source) != 2:
+            raise ValueError(f"{name}: expected (git SOURCE)")
+        result[name] = Dependency(name, version, source_url(source))
+    return result
+
+
+@dataclass(frozen=True)
+class Pin:
+    dependency: Dependency
+    commit: str
+    digest: str
+    requires: tuple
+
+    def form(self):
+        name, version_key, version, source_key, source = self.dependency.form()
+        return [name, version_key, version, source_key,
+                [*source, Symbol(":commit"), self.commit],
+                Symbol(":digest"), [Symbol("sha256"), self.digest],
+                Symbol(":dependencies"), [Symbol(item) for item in self.requires]]
+
+
+def read_pins(path):
+    if path.is_symlink():
+        raise ValueError(f"expected a regular lockfile: {path}")
+    if not path.exists():
+        return {}
+    lock = parse(path.read_text(encoding="utf-8"))
+    if not lock or not isinstance(lock[0], Symbol) or lock[0] != "lock":
+        raise ValueError("expected a (lock ...) file")
+    fields = named_forms(lock[1:])
+    if fields.get("format") != [Symbol("format"), 1] or "packages" not in fields:
+        raise ValueError("expected a format 1 package lock")
+    pins = {}
+    for name, entry in named_forms(fields["packages"][1:]).items():
+        options = properties(entry[1:], (":version", ":source", ":digest", ":dependencies"))
+        source, digest, requires = (options[k] for k in (":source", ":digest", ":dependencies"))
+        url = source_url(source)
+        revision = properties(source[2:], (":commit",))[":commit"]
+        if (not quoted(revision) or not COMMIT.fullmatch(revision) or
+                not isinstance(digest, list) or len(digest) != 2 or
+                not isinstance(digest[0], Symbol) or digest[0] != "sha256" or
+                not quoted(digest[1]) or not DIGEST.fullmatch(digest[1]) or
+                not isinstance(requires, list) or
+                any(not isinstance(item, Symbol) or not NAME.fullmatch(item) for item in requires) or
+                len(set(requires)) != len(requires)):
+            raise ValueError(f"{name}: malformed locked revision, digest, or dependencies")
+        dependency = dependencies([[Symbol(name), Symbol(":version"), options[":version"],
+                                    Symbol(":source"), [Symbol("git"), url]]])[name]
+        pins[name] = Pin(dependency, revision, digest[1], tuple(requires))
+    return pins
+
+
+def find_project():
+    start = Path.cwd()
+    for parent in (start, *start.parents):
+        manifest = parent / "norn.project"
+        if manifest.exists() or manifest.is_symlink():
+            if manifest.is_symlink() or not manifest.is_file():
+                raise ValueError(f"expected a regular project manifest: {manifest}")
+            return parent
+    raise ValueError("no norn.project found from the current directory")
+
+
+def normalize_source(source):
+    if source.startswith(("https://", "http://", "ssh://", "file://")):
+        return source
+    path = Path(source).resolve()
+    if not path.exists():
+        raise ValueError("Git source must be an existing local path or a Git URL")
+    return str(path)
+
+
+def git(*args, stdout=subprocess.PIPE):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    result = subprocess.run(["git", "-c", "protocol.ext.allow=never", *map(str, args)],
+                            env=env, stdout=stdout, stderr=subprocess.PIPE, check=False)
+    if result.returncode:
+        detail = result.stderr.decode(errors="replace").strip()
+        raise ValueError(detail or f"Git exited with status {result.returncode}")
+    return result.stdout
+
+
+def vendor_package(dependency, work, destination):
+    repository = work / "repo.git"
+    git("init", "--bare", repository)
+    if not dependency.source.startswith(("/", "https://", "http://", "ssh://", "file://")):
+        raise ValueError(f"{dependency.name}: package sources must be absolute paths or Git URLs")
+    source = normalize_source(dependency.source)
+    git("--git-dir", repository, "fetch", "--no-tags", "--depth=1", "--",
+        source, f"refs/tags/v{dependency.version}")
+    revision = git("--git-dir", repository, "rev-parse", "FETCH_HEAD^{commit}").decode().strip()
+    if not COMMIT.fullmatch(revision):
+        raise ValueError(f"{dependency.name}: expected a full 40-digit Git revision")
+
+    archive = work / "source.tar"
+    with archive.open("wb") as output:
+        git("--git-dir", repository, "archive", revision, stdout=output)
+    destination.mkdir()
+    with tarfile.open(archive, mode="r:") as contents:
+        for member in contents:
+            path = PurePosixPath(member.name)
+            if path.is_absolute() or ".." in path.parts or not path.parts:
+                raise ValueError(f"{dependency.name}: invalid archive path {member.name}")
+            target = destination.joinpath(*path.parts)
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            if not member.isfile():
+                raise ValueError(f"{dependency.name}: unsupported archive entry {member.name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with contents.extractfile(member) as source_file, target.open("xb") as output:
+                shutil.copyfileobj(source_file, output)
+    return revision
+
+
+class Resolver:
+    def __init__(self, root, staging, old_pins):
+        self.root = root
+        self.staging = staging
+        self.old_pins = old_pins
+        self.pins = {}
+        self.additions = {}
+        self.public_modules = {}
+        self.chains = {}
+
+    def resolve(self, dependency, chain, *, allow_new):
+        name = dependency.name
+        if name in chain:
+            raise ValueError("package dependency cycle " + " -> ".join((*chain, name)))
+        chain = (*chain, name)
+        prior = self.pins.get(name)
+        if prior:
+            if prior.dependency != dependency:
+                raise ValueError(f"conflicting requirements for {name} via "
+                                 f"{' -> '.join(self.chains[name])} and {' -> '.join(chain)}")
+            return
+
+        directory = self.root / "packages" / name
+        pin = self.old_pins.get(name)
+        if pin:
+            if pin.dependency != dependency:
+                raise ValueError(f"{name}: existing lock disagrees with the requested version or source")
+            if tree_digest(directory) != pin.digest:
+                raise ValueError(f"{name}: vendored package content differs from norn.lock")
+        else:
+            if not allow_new:
+                raise ValueError(f"{name}: existing dependency is missing from norn.lock")
+            if directory.exists() or directory.is_symlink():
+                raise ValueError(f"{directory}: package already exists without a lock entry")
+            directory = self.staging / "vendor" / name
+            work = self.staging / "fetch" / name
+            work.mkdir(parents=True)
+            revision = vendor_package(dependency, work, directory)
+            self.additions[name] = directory
+
+        manifest = parse((directory / "norn.project").read_text(encoding="utf-8"))
+        if manifest[:2] != [Symbol("package"), Symbol(name)] or any(
+                not isinstance(item, Symbol) for item in manifest[:2]):
+            raise ValueError(f"{name}: the package manifest declares a different name")
+        fields = named_forms(manifest[2:])
+        version = fields.get("version", [None])
+        if len(version) != 2 or not quoted(version[1]) or version[1] != dependency.version:
+            raise ValueError(f"{name}: the package manifest declares a different version")
+        requires = dependencies(fields.get("dependencies", [None])[1:])
+        if pin and set(pin.requires) != requires.keys():
+            raise ValueError(f"{name}: existing lock has stale transitive dependencies")
+
+        modules = named_forms(fields.get("public-modules", [None])[1:])
+        self.public_modules[name] = (directory, modules)
+        self.pins[name] = pin or Pin(dependency, revision, tree_digest(directory), tuple(sorted(requires)))
+        self.chains[name] = chain
+        for required in requires.values():
+            self.resolve(required, chain, allow_new=allow_new)
+
+    def require_module(self, package, module):
+        directory, modules = self.public_modules[package]
+        entry = modules.get(module)
+        if (entry is None or len(entry) != 2 or not isinstance(entry[1], list) or
+                len(entry[1]) != 2 or any(not isinstance(item, Symbol) or not NAME.fullmatch(item)
+                                         for item in entry[1])):
+            raise ValueError(f"{package} does not publish {module}")
+        library, source = entry[1]
+        target = directory / "libraries" / library / "src" / "modules" / f"{source}.norn"
+        if not target.is_file():
+            raise ValueError(f"{package}:{module} points to a missing module")
+
+
+def publish(root, staging, resolver, manifest_text, lock_text):
+    changes = []
+    for name, text in (("norn.project", manifest_text), ("norn.lock", lock_text)):
+        target = root / name
+        staged = staging / name
+        staged.write_text(text, encoding="utf-8")
+        backup = staging / f"{name}.previous" if target.exists() else None
+        if backup:
+            shutil.copy2(target, backup)
+            shutil.copymode(backup, staged)
+        changes.append((target, staged, backup))
+
+    replacements = []
+    packages = root / "packages"
+    created_packages = not packages.exists()
+    try:
+        packages.mkdir(exist_ok=True)
+        for name, directory in resolver.additions.items():
+            target = packages / name
+            os.rename(directory, target)
+            replacements.append((target, None))
+        for target, staged, backup in changes:
+            os.replace(staged, target)
+            replacements.append((target, backup))
+    except (OSError, KeyboardInterrupt):
+        for target, backup in reversed(replacements):
+            if backup:
+                os.replace(backup, target)
+            elif target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+        if created_packages and packages.is_dir():
+            packages.rmdir()
+        raise
+
+
+def add(target, source, version):
+    package, separator, module = target.partition(":")
+    if not separator or not NAME.fullmatch(package) or package == "local" or not NAME.fullmatch(module):
+        raise ValueError("expected package:public-module")
+    if not VERSION.fullmatch(version):
+        raise ValueError("expected an exact version such as 0.4.0")
+    requested = Dependency(package, version, normalize_source(source))
+    root = find_project()
+    marker = root / ".norn-add.lock"
+    try:
+        marker.mkdir()
+    except FileExistsError:
+        raise ValueError(f"another dependency update owns {marker}") from None
+    try:
+        packages = root / "packages"
+        if packages.is_symlink() or (packages.exists() and not packages.is_dir()):
+            raise ValueError(f"expected a project packages directory: {packages}")
+        original = (root / "norn.project").read_text(encoding="utf-8")
+        manifest = parse(original)
+        if (len(manifest) < 2 or manifest[0] != "project" or
+                not all(isinstance(item, Symbol) for item in manifest[:2])):
+            raise ValueError("expected a (project NAME ...) manifest")
+        fields = named_forms(manifest[2:])
+        declarations = fields.get("dependencies")
+        direct = dependencies(declarations[1:] if declarations else [])
+        old_pins = read_pins(root / "norn.lock")
+        already_declared = package in direct
+        if already_declared and direct[package] != requested:
+            raise ValueError(f"{package} already has a different direct dependency declaration")
+        if not direct.keys() <= old_pins.keys():
+            raise ValueError("existing project dependencies are missing from norn.lock")
+
+        with tempfile.TemporaryDirectory(prefix=".norn-add-", dir=root) as directory:
+            staging = Path(directory)
+            (staging / "vendor").mkdir()
+            resolver = Resolver(root, staging, old_pins)
+            for dependency in direct.values():
+                resolver.resolve(dependency, (), allow_new=False)
+            if old_pins.keys() != resolver.pins.keys():
+                raise ValueError("existing norn.lock does not match the existing project dependency graph")
+            resolver.resolve(requested, (), allow_new=True)
+            resolver.require_module(package, module)
+            if not already_declared:
+                new_entry = render(requested.form())
+                if declarations:
+                    offset = declarations.close
+                    addition = "\n    " + new_entry
+                else:
+                    offset = manifest.close
+                    addition = "\n  (dependencies\n    " + new_entry + ")"
+                manifest_text = original[:offset] + addition + original[offset:]
+                entries = "\n".join("    " + render(pin.form())
+                                    for _, pin in sorted(resolver.pins.items()))
+                lock_text = "(lock\n  (format 1)\n  (packages\n" + entries + "))\n"
+                publish(root, staging, resolver, manifest_text, lock_text)
+    finally:
+        marker.rmdir()
+    print(f"(import {package}:{module} :as {module})")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="norn")
+    commands = parser.add_subparsers(dest="command", required=True)
+    command = commands.add_parser("add", help="vendor a public module from an exact Git release")
+    command.add_argument("module", metavar="PACKAGE:MODULE")
+    command.add_argument("--source", required=True, metavar="GIT")
+    command.add_argument("--version", required=True)
+    args = parser.parse_args()
+    try:
+        add(args.module, args.source, args.version)
+    except (OSError, ValueError, tarfile.TarError) as error:
+        print(f"norn add: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
