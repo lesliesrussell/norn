@@ -1,7 +1,8 @@
 # Norn modules, libraries, and packages
 
-This proposal describes a feature under design. The released compiler still
-accepts a single source file.
+The released compiler accepts a single source file. The development branch
+can discover and read a project manifest from a file input. Module loading,
+import and export resolution, and lockfile verification are still pending.
 
 ## Project layout
 

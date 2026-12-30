@@ -155,6 +155,27 @@ link_program "$tmp/stage3-smoke.o" "$tmp/stage3-smoke"
 printf '%s\n' '(42 t (norn (works) -7) 21)' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
+# Project discovery starts at the entry file and stops at the nearest manifest.
+mkdir -p "$tmp/project/src/nested" "$tmp/unrelated"
+printf '%s\n' '(prin1 42)' > "$tmp/project/src/nested/main.norn"
+printf '%s\n' '(project outer (dependencies standard))' > "$tmp/project/norn.project"
+(cd "$tmp/unrelated" && "$root/nornc" ../project/src/nested/main.norn) > "$tmp/project-from-away.ll"
+./nornc "$tmp/project/src/nested/main.norn" > "$tmp/project-from-root.ll"
+test -s "$tmp/project-from-away.ll"
+test -s "$tmp/project-from-root.ll"
+printf '%s\n' '(not-a-project nested)' > "$tmp/project/src/norn.project"
+if ./nornc "$tmp/project/src/nested/main.norn" > "$tmp/invalid.ll" 2> "$tmp/error"; then
+    echo 'expected the invalid nearest project manifest to fail' >&2
+    exit 1
+fi
+grep -F 'src/norn.project:1: expected a (project NAME ...) manifest' "$tmp/error" >/dev/null
+printf '%s\n' '(project nested)' '(project extra)' > "$tmp/project/src/norn.project"
+if ./nornc "$tmp/project/src/nested/main.norn" > "$tmp/invalid.ll" 2> "$tmp/error"; then
+    echo 'expected an extra project form to fail' >&2
+    exit 1
+fi
+grep -F 'src/norn.project:2: expected one project manifest form' "$tmp/error" >/dev/null
+
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"
 test "$(./nornc --version)" = "nornc $version"

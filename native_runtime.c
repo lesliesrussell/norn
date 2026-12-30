@@ -8,6 +8,7 @@ extern void norn_entry(Env *);
 
 #ifdef NORN_COMPILER_DRIVER
 #include "norn_version.h"
+#include <limits.h>
 #include <mach-o/dyld.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -2487,6 +2488,63 @@ static void remove_temps(void) {
     output_template = NULL;
 }
 
+static FILE *open_project_manifest(const char *input, char path[PATH_MAX]) {
+    struct stat info;
+    if (fstat(STDIN_FILENO, &info) != 0 || !S_ISREG(info.st_mode)) return NULL;
+
+    char resolved[PATH_MAX];
+    if (!realpath(input, resolved)) {
+        perror(input);
+        norn_exit(1);
+    }
+
+    const char *slash;
+    while ((slash = strrchr(resolved, '/')) != NULL) {
+        size_t length = (size_t)(slash - resolved);
+        int size = snprintf(path, PATH_MAX, "%.*s/norn.project", (int)length, resolved);
+        if (size < 0 || size >= PATH_MAX) fail("project manifest path too long");
+        if (stat(path, &info) == 0) {
+            if (!S_ISREG(info.st_mode)) {
+                fprintf(stderr, "%s: project manifest must be a regular file\n", path);
+                norn_exit(1);
+            }
+            FILE *manifest = fopen(path, "rb");
+            if (manifest) return manifest;
+        }
+        if (errno != ENOENT) {
+            perror(path);
+            norn_exit(1);
+        }
+        resolved[length] = '\0';
+    }
+    return NULL;
+}
+
+static void check_project_manifest(const char *input) {
+    char path[PATH_MAX];
+    FILE *file = open_project_manifest(input, path);
+    if (!file) return;
+
+    const char *previous_filename = source_filename;
+    source_filename = path;
+    Reader reader = {.file = file, .ch = ' ', .line = 1};
+    ValueBuilder builder;
+    start_building_values(&builder);
+    Value manifest = read_form(&reader, 0);
+    Value head = manifest.tag == PAIR ? first(manifest) : nil();
+    Value arguments = manifest.tag == PAIR ? rest(manifest) : nil();
+    if (head.tag != SYM || strcmp(head.as.symbol, "project") != 0 ||
+        arguments.tag != PAIR || first(arguments).tag != SYM) {
+        reader.line = manifest.source_line ? manifest.source_line : 1;
+        read_error(&reader, "expected a (project NAME ...) manifest");
+    }
+    whitespace(&reader);
+    if (reader.ch != EOF) read_error(&reader, "expected one project manifest form");
+    finish_building_values(&builder);
+    fclose(file);
+    source_filename = previous_filename;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
         puts("nornc " NORN_VERSION);
@@ -2505,6 +2563,7 @@ int main(int argc, char **argv) {
             perror(input);
             return 1;
         }
+        check_project_manifest(input);
     }
     initialize_source_path(input && strcmp(input, "-") != 0 ? input : NULL);
     if (!output) {
