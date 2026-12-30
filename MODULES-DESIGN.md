@@ -79,6 +79,62 @@ The first implementation can use checked-in dependencies and a lockfile
 without a registry. Standalone files without module declarations still
 compile without a project file.
 
+### Example with a locked dependency
+
+An application declares a version and source in `norn.project`:
+
+```lisp
+(project report
+  (dependencies
+    (standard :version "0.4.0"
+              :source (git "https://example.org/standard.git"))))
+```
+
+The dependency publishes a short module path in
+`packages/standard/norn.project`:
+
+```lisp
+(package standard
+  (version "0.4.0")
+  (public-modules
+    (json (formats json))))
+```
+
+The build resolves `(import standard:json :as json)` through that mapping
+to `packages/standard/libraries/formats/src/modules/json.norn`. The public
+name remains stable if the provider changes the mapped path.
+
+The application's `norn.lock` records the exact revision and the digest
+of the vendored contents:
+
+```lisp
+(lock
+  (format 1)
+  (packages
+    (standard
+      :version "0.4.0"
+      :source (git "https://example.org/standard.git"
+                   :commit "<full commit ID>")
+      :digest (sha256 "<vendored content digest>")
+      :dependencies ())))
+```
+
+Resolve one version per dependency name in a project. If two constraints
+cannot both be satisfied, report both dependency chains. Each resolved name
+maps to one directory under `packages/`.
+
+### Adding a dependency
+
+`norn add standard:json` finds the package, verifies that it publishes
+`json`, and resolves the dependency graph. It updates `norn.project`,
+`norn.lock`, and `packages/` together. A failed resolution or update
+leaves the previous project state intact. The command prints the import
+form and leaves source files as written.
+
+An explicit Git source supports projects without a registry. A registry
+can later supply the source for a bare package name. Both routes record
+the same source and content information in the lockfile.
+
 ## Imports and exports
 
 The grouped form names a library and lists the modules to import from it.
@@ -158,8 +214,8 @@ serially before merging `feature/modules`.
 
 ## Questions to settle in the design
 
-- The manifest and lockfile forms for sources, versions, digests, and
-  public short module paths.
+- The version constraint grammar, exact digest inputs, and command-line
+  syntax for an explicit source when adding a dependency.
 - The declaration and lockfile behavior for explicit local overrides.
 
 A binary library ABI, registry protocol, and automatic dependency fetching
