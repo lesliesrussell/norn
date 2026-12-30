@@ -13,8 +13,11 @@ cases, and callable names can be re-exported without changing their identities.
 This includes parameterized aggregates. A case used in a `match` or
 `handle` pattern resolves through the same visibility rules as other imports.
 Exporting a union does not export its cases. Constructors, readers, predicates,
-and copy operations each need their own export. Module globals and external
-packages are still pending.
+and copy operations each need their own export. Module globals declared
+with `defvar` or `defparameter` are private by default. Exported globals can
+be read and assigned through qualified or selective imports and re-exports.
+Aliases share the defining binding. Local lexical variables shadow
+unqualified imports. Locked external packages are still pending.
 
 ## Project layout
 

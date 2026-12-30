@@ -2569,6 +2569,7 @@ typedef struct LocalModule {
     struct LocalModule *ready_next;
     Value forms;
     Value functions;
+    Value variables;
     Value types;
     Value cases;
     Value exports;
@@ -2747,6 +2748,7 @@ static Value lookup_module_name(Value form, Value name, const char *kind) {
         module_error(form, "unknown local module qualifier");
     }
     Value bindings = scope->functions;
+    if (strcmp(kind, "variable") == 0) bindings = scope->variables;
     if (strcmp(kind, "type") == 0) bindings = scope->types;
     if (strcmp(kind, "case") == 0) bindings = scope->cases;
     Value entry = module_entry(bindings, name.as.symbol);
@@ -2762,6 +2764,21 @@ static Value resolve_module_function(Value form, Value name) {
     if (evaluating_macro && !name.source_line) return name;
     Value binding = lookup_module_name(form, name, "callable");
     return binding.tag == PAIR ? first(binding) : name;
+}
+
+static int resolving_module_names(void) {
+    return current_module != NULL;
+}
+
+static Value resolve_module_variable(Value name, Value lexical) {
+    if (!current_module || name.tag != SYM || name.as.symbol[0] == ':') return name;
+    for (; lexical.tag == PAIR; lexical = rest(lexical)) {
+        Value binding = first(lexical);
+        if (binding.tag == SYM && (binding.source_line >> 32) == (name.source_line >> 32) &&
+            word(binding, name.as.symbol)) return name;
+    }
+    Value entry = lookup_module_name(name, name, "variable");
+    return entry.tag == PAIR ? at_line(first(entry), name.source_line) : name;
 }
 
 static Value rewrite_module_type(Value type, Value bound) {
@@ -2856,8 +2873,7 @@ static Value module_function_name(Value form) {
 static void check_module_expanded_form(Value form) {
     if (!current_module || form.tag != PAIR) return;
     Value op = first(form);
-    if (word(op, "defvar") || word(op, "defparameter") ||
-        word(op, "%struct") || word(op, "%union") ||
+    if (word(op, "%struct") || word(op, "%union") ||
         word(op, "defstruct") || word(op, "defunion"))
         module_error(form, "this definition is not supported in local module projects yet");
     if (word(op, "declaim")) {
@@ -2871,7 +2887,8 @@ static void check_module_expanded_form(Value form) {
                 module_error(form, "macro-generated aggregate declarations are not supported in modules yet");
         }
     }
-    if ((word(op, "defun") || word(op, "defmacro")) &&
+    if ((word(op, "defun") || word(op, "defmacro") ||
+         word(op, "defvar") || word(op, "defparameter")) &&
         module_function_name(form).as.symbol[0] != '\001')
         module_error(form, "macro-generated top-level definitions are not supported in modules yet");
 }
@@ -2968,7 +2985,13 @@ static void index_module_functions(LocalModule *module) {
             index_module_aggregate(module, form);
         else if (starts(form, "defun") || starts(form, "defmacro"))
             add_module_callable(module, form, module_function_name(form), prim_gensym(NULL));
-        else
+        else if (starts(form, "defvar") || starts(form, "defparameter")) {
+            Value name = module_function_name(form);
+            if (word(name, "t") || strchr(name.as.symbol, ':'))
+                module_error(form, "a module variable needs an unqualified, non-reserved name");
+            if (module_entry(module->variables, name.as.symbol).tag == NIL)
+                module->variables = cons(list2(name, prim_gensym(NULL)), module->variables);
+        } else
             check_module_expanded_form(form);
     }
 }
@@ -3017,6 +3040,7 @@ static void bind_module_import(LocalModule *module, Value form) {
         }
         Value prior = module_entry(module->selective, name.as.symbol);
         if (module_entry(module->functions, name.as.symbol).tag != NIL ||
+            module_entry(module->variables, name.as.symbol).tag != NIL ||
             module_entry(module->types, name.as.symbol).tag != NIL ||
             module_entry(module->cases, name.as.symbol).tag != NIL ||
             (prior.tag != NIL && !word(first(prior), first(entry).as.symbol))) {
@@ -3047,7 +3071,9 @@ static void collect_module_exports(LocalModule *module, Value form) {
             Value callable = module_entry(module->functions, name.as.symbol);
             Value type = module_entry(module->types, name.as.symbol);
             Value variant = module_entry(module->cases, name.as.symbol);
-            if ((callable.tag == PAIR) + (type.tag == PAIR) + (variant.tag == PAIR) > 1)
+            Value variable = module_entry(module->variables, name.as.symbol);
+            if ((callable.tag == PAIR) + (type.tag == PAIR) +
+                (variant.tag == PAIR) + (variable.tag == PAIR) > 1)
                 module_error(form, "export name belongs to more than one kind of definition");
             if (callable.tag == PAIR) {
                 binding = callable;
@@ -3055,9 +3081,12 @@ static void collect_module_exports(LocalModule *module, Value form) {
             } else if (type.tag == PAIR) {
                 binding = type;
                 kind = symbol("type");
-            } else {
+            } else if (variant.tag == PAIR) {
                 binding = variant;
                 kind = symbol("case");
+            } else {
+                binding = variable;
+                kind = symbol("variable");
             }
         }
         if (name.tag != SYM || strchr(name.as.symbol, ':'))
@@ -3074,15 +3103,17 @@ static Value rename_module_declaration(Value form) {
     Value *tail = &specifications;
     for (Value entries = rest(form); entries.tag == PAIR; entries = rest(entries)) {
         Value spec = first(entries);
-        if (!starts(spec, "ftype") || rest(spec).tag != PAIR)
-            module_error(form, "only ftype declarations are supported in local modules yet");
+        int function_type = starts(spec, "ftype");
+        if ((!function_type && !starts(spec, "type")) || rest(spec).tag != PAIR)
+            module_error(form, "expected an ftype or type declaration in module");
+        Value bindings = function_type ? current_module->functions : current_module->variables;
         Value args = rest(spec);
         Value names = nil();
         Value *name_tail = &names;
         for (Value cursor = rest(args); cursor.tag == PAIR; cursor = rest(cursor)) {
             Value name = first(cursor);
-            Value entry = name.tag == SYM ? module_entry(current_module->functions, name.as.symbol) : nil();
-            if (entry.tag != PAIR) module_error(form, "ftype must name a function defined in this module");
+            Value entry = name.tag == SYM ? module_entry(bindings, name.as.symbol) : nil();
+            if (entry.tag != PAIR) module_error(form, "declaration must name a definition in this module");
             *name_tail = cons(first(entry), nil());
             name_tail = &name_tail->as.pair->rest;
         }
@@ -3130,7 +3161,7 @@ static Value rename_module_aggregate(Value form) {
 
 static Value expand_local_module(LocalModule *module, MacroContext *context) {
     current_module = module;
-    module->functions = module->types = module->cases = nil();
+    module->functions = module->variables = module->types = module->cases = nil();
     module->exports = module->aliases = module->selective = nil();
     index_module_functions(module);
     for (Value forms = module->forms; forms.tag == PAIR; forms = rest(forms))
@@ -3147,6 +3178,10 @@ static Value expand_local_module(LocalModule *module, MacroContext *context) {
         if (starts(form, "defun") || starts(form, "defmacro")) {
             Value name = module_function_name(form);
             Value entry = module_entry(module->functions, name.as.symbol);
+            form = at_line(cons(first(form), cons(first(entry), rest(rest(form)))), form.source_line);
+        } else if (starts(form, "defvar") || starts(form, "defparameter")) {
+            Value name = module_function_name(form);
+            Value entry = module_entry(module->variables, name.as.symbol);
             form = at_line(cons(first(form), cons(first(entry), rest(rest(form)))), form.source_line);
         } else if (starts(form, "defstruct") || starts(form, "defunion")) {
             form = rename_module_aggregate(form);

@@ -402,6 +402,58 @@ printf '%s\n' '(report:make-ok 42)' >> "$tmp/modules/src/main.norn"
 reject_module_graph 'module report does not export make-ok'
 
 
+# Re-exported globals share one binding. Lexical names shadow selective imports.
+cat > "$tmp/modules/src/modules/report.norn" <<'NORN'
+(export counter current-counter read-counter)
+(declaim (type fixnum counter))
+(defparameter counter 10)
+(defvar counter 99)
+(defvar hidden 7)
+(defmacro current-counter () 'counter)
+(defun read-counter () counter)
+NORN
+cat > "$tmp/modules/src/modules/summary.norn" <<'NORN'
+(export counter)
+(declaim (type fixnum counter))
+(defvar counter 40)
+NORN
+cat > "$tmp/modules/src/modules/api.norn" <<'NORN'
+(import (local report) :as report)
+(export (report:counter :as count))
+NORN
+cat > "$tmp/modules/src/main.norn" <<'NORN'
+(import (local api) :as api :only (count))
+(import (local report) :as report)
+(import (local summary) :as summary)
+(defun parameter-value (count) (setq count (+ count 1)) count)
+(declaim (type fixnum io-failure)
+         (ftype (function () fixnum) read-failure-code))
+(defvar io-failure 80)
+(defun read-failure-code ()
+  (match (make-io-failure 'read 8)
+    ((io-failure _ (var code)) (+ io-failure code))))
+(prin1 (list count summary:counter))
+(terpri)
+(setq api:count 20)
+(setf count 21)
+(prin1 (list api:count report:counter (report:read-counter)
+             (let* ((count (+ count 1))) (setf count (+ count 1)) count)
+             (parameter-value 90)
+             (funcall (lambda (count) count) 100)
+             (let* ((counter 70)) (list (report:current-counter) counter))
+             (read-failure-code)
+             'api:count))
+(terpri)
+NORN
+./nornc "$tmp/modules/src/main.norn" -o "$tmp/local-module-globals"
+"$tmp/local-module-globals" > "$tmp/modules/actual"
+printf '%s\n' '(10 40)' '(21 21 21 23 91 100 (21 70) 88 api:count)' > "$tmp/modules/expected"
+cmp "$tmp/modules/expected" "$tmp/modules/actual"
+
+printf '%s\n' '(setf report:hidden 42)' >> "$tmp/modules/src/main.norn"
+reject_module_graph 'module report does not export hidden'
+
+
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"
 test "$(./nornc --version)" = "nornc $version"

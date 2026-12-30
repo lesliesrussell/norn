@@ -30,6 +30,9 @@ struct MacroContext {
     EvalBinding *enclosing_env;
     size_t expansions, depth;
     unsigned long serial;
+#ifdef NORN_COMPILER_DRIVER
+    Value lexical;
+#endif
     int compiling;
     int expanding_library;
     int iteration_depth, restart_iteration;
@@ -279,6 +282,8 @@ static EvalDefinition *eval_library_function(Value name, MacroContext *context);
 #endif
 #ifdef NORN_COMPILER_DRIVER
 static Value resolve_module_function(Value form, Value name);
+static Value resolve_module_variable(Value name, Value lexical);
+static int resolving_module_names(void);
 static Value resolve_module_type(Value type);
 static Value resolve_module_match(Value form);
 static Value resolve_module_annotations(Value form);
@@ -333,6 +338,9 @@ static inline Value *eval_variable(Value name, EvalBinding *env, MacroContext *c
         }
         return &env->value;
     }
+#ifdef NORN_COMPILER_DRIVER
+    text = eval_name(resolve_module_variable(name, nil()));
+#endif
     EvalDefinition *definition = find_definition(context->variables, text);
     if (!definition)
         macro_fail(name, "unbound variable in macro evaluation", "bind the variable or quote the symbol");
@@ -625,14 +633,45 @@ static inline Value expand_sequence(Value forms, MacroContext *context, unsigned
     }
     return result;
 }
+static Value expand_function_body(Value parameters, Value body, MacroContext *context,
+                                  unsigned depth) {
+#ifdef NORN_COMPILER_DRIVER
+    if (resolving_module_names()) {
+        Value previous = context->lexical;
+        for (; parameters.tag == PAIR; parameters = rest(parameters)) {
+            Value name = first(parameters);
+            if (name.tag == SYM && !word(name, "&rest"))
+                context->lexical = cons(name, context->lexical);
+        }
+        Value expanded = expand_sequence(body, context, depth);
+        context->lexical = previous;
+        return expanded;
+    }
+#endif
+    (void)parameters;
+    return expand_sequence(body, context, depth);
+}
+
 static Value expand_form(Value form, MacroContext *context, unsigned depth) {
     if (depth > 1024)
         macro_fail(form, "expanded code is too deeply nested", "simplify the form produced by the macro");
-    if (form.tag != PAIR) return form;
+    if (form.tag != PAIR) {
+#ifdef NORN_COMPILER_DRIVER
+        return resolve_module_variable(form, context->lexical);
+#else
+        return form;
+#endif
+    }
     if (!(context->expanding_library && core_list_function(first(form))))
         form = macroexpand_in(form, context);
     if (form.tag == PAIR) form = at_line(expand_numeric_call(form, context), form_line(form));
-    if (form.tag != PAIR) return form;
+    if (form.tag != PAIR) {
+#ifdef NORN_COMPILER_DRIVER
+        return resolve_module_variable(form, context->lexical);
+#else
+        return form;
+#endif
+    }
     Value op = first(form), args = rest(form);
     size_t line = form_line(form);
 #ifdef NORN_COMPILER_DRIVER
@@ -651,6 +690,14 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
         !find_definition(context->functions, op.as.symbol))
         return at_line(cons(symbol("%numeric-library-call"),
                        cons(op, expand_sequence(args, context, depth + 1))), line);
+#endif
+#ifdef NORN_COMPILER_DRIVER
+    if (resolving_module_names() && args.tag == PAIR && rest(args).tag == PAIR &&
+        (word(op, "%case-test") || word(op, "%case-field") || word(op, "%case-arity"))) {
+        /* The case symbol is syntax, even when a variable has the same name. */
+        Value subject = expand_form(first(args), context, depth + 1);
+        return at_line(cons(op, cons(subject, rest(args))), line);
+    }
 #endif
     if (word(op, "%union-dispatch") && args.tag == PAIR) {
         /* An arm begins with a case name, not a function or macro call. */
@@ -740,15 +787,31 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
         Value params = rest(args);
         if (params.tag != PAIR) return form;
         return at_line(cons(op, cons(first(args), cons(first(params),
-                         expand_sequence(rest(params), context, depth + 1)))), line);
+                         expand_function_body(first(params), rest(params), context, depth + 1)))), line);
     }
-    if ((word(op, "lambda") || word(op, "defvar") || word(op, "defparameter")) && args.tag == PAIR)
+    if (word(op, "lambda") && args.tag == PAIR)
+        return at_line(cons(op, cons(first(args),
+                       expand_function_body(first(args), rest(args), context, depth + 1))), line);
+    if ((word(op, "defvar") || word(op, "defparameter")) && args.tag == PAIR)
         return at_line(cons(op, cons(first(args), expand_sequence(rest(args), context, depth + 1))), line);
+#ifdef NORN_COMPILER_DRIVER
+    if (resolving_module_names() && word(op, "%handle") && args.tag == PAIR &&
+        rest(args).tag == PAIR) {
+        Value call = expand_form(first(args), context, depth + 1);
+        Value handler = rest(args);
+        Value name = first(handler);
+        Value body = expand_function_body(cons(name, nil()), rest(handler), context, depth + 1);
+        return at_line(cons(op, cons(call, cons(name, body))), line);
+    }
+#endif
     if (word(op, "let*") && args.tag == PAIR) {
         Value bindings = first(args);
         if (bindings.tag != NIL && bindings.tag != PAIR) return form;
         Value expanded = nil();
         Value *tail = &expanded;
+#ifdef NORN_COMPILER_DRIVER
+        Value previous = context->lexical;
+#endif
         for (; bindings.tag == PAIR; bindings = rest(bindings)) {
             Value binding = first(bindings);
             if (binding.tag == PAIR)
@@ -756,8 +819,17 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
                                expand_sequence(rest(binding), context, depth + 1)), form_line(binding));
             *tail = cons(binding, nil());
             tail = &tail->as.pair->rest;
+#ifdef NORN_COMPILER_DRIVER
+            Value name = binding.tag == PAIR ? first(binding) : binding;
+            if (resolving_module_names() && name.tag == SYM)
+                context->lexical = cons(name, context->lexical);
+#endif
         }
-        return at_line(cons(op, cons(expanded, expand_sequence(rest(args), context, depth + 1))), line);
+        Value body = expand_sequence(rest(args), context, depth + 1);
+#ifdef NORN_COMPILER_DRIVER
+        context->lexical = previous;
+#endif
+        return at_line(cons(op, cons(expanded, body)), line);
     }
     if (word(op, "setq") || word(op, "setf")) {
         Value expanded = nil();
@@ -765,8 +837,11 @@ static Value expand_form(Value form, MacroContext *context, unsigned depth) {
         for (size_t i = 0; args.tag == PAIR; args = rest(args), ++i) {
             Value item = first(args);
             int array_place = word(op, "setf") && starts(item, "aref");
-            *tail = cons((i % 2 || array_place) ? expand_form(item, context, depth + 1) : item,
-                         nil());
+            if (i % 2 || array_place) item = expand_form(item, context, depth + 1);
+#ifdef NORN_COMPILER_DRIVER
+            else item = resolve_module_variable(item, context->lexical);
+#endif
+            *tail = cons(item, nil());
             tail = &tail->as.pair->rest;
         }
         return at_line(cons(op, expanded), line);
@@ -888,6 +963,9 @@ static Value include_core_library(Value program, MacroContext *context) {
 #endif
 
 static Value expand_program_forms(Value forms, MacroContext *context, Value *installation) {
+#ifdef NORN_COMPILER_DRIVER
+    context->lexical = nil();
+#endif
     index_eval_functions(context, forms);
     Value result = nil(), declarations = nil();
     Value *tail = &result, *declaration_tail = &declarations;
