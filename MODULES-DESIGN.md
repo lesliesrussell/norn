@@ -1,8 +1,9 @@
 # Norn modules, libraries, and packages
 
 The released compiler accepts a single source file. The development branch
-can discover and read a project manifest from a file input. Module loading,
-import and export resolution, and lockfile verification are still pending.
+can discover a project manifest and validate the local import graph from a
+file input. Import and export resolution, initialization, and lockfile
+verification are still pending.
 
 ## Project layout
 

@@ -17,6 +17,8 @@ extern void norn_entry(Env *);
 
 extern char **environ;
 static void remove_temps(void);
+static void check_local_module_graph(Value forms);
+static void free_local_module_graph(void);
 #endif
 
 /* Debug teardown can account for frames that a fatal diagnostic unwinds
@@ -2084,6 +2086,7 @@ static _Noreturn void norn_exit(int status) {
     source_path_string = NULL;
 
 #ifdef NORN_COMPILER_DRIVER
+    free_local_module_graph();
     remove_temps();
 #endif
     exit(status);
@@ -2115,7 +2118,11 @@ Value *nr_read_sexp(void) {
 struct Pair *nr_expand_program_word(struct Pair *forms) {
     ValueBuilder builder;
     start_building_values(&builder);
-    Value value = expand_program(list_as_sexp(forms));
+    Value source = list_as_sexp(forms);
+#ifdef NORN_COMPILER_DRIVER
+    check_local_module_graph(source);
+#endif
+    Value value = expand_program(source);
     retain_value(value);
     finish_building_values(&builder);
     nr_mixed_list_release(forms);
@@ -2520,6 +2527,8 @@ static FILE *open_project_manifest(const char *input, char path[PATH_MAX]) {
     return NULL;
 }
 
+static char project_root[PATH_MAX];
+
 static void check_project_manifest(const char *input) {
     char path[PATH_MAX];
     FILE *file = open_project_manifest(input, path);
@@ -2543,6 +2552,126 @@ static void check_project_manifest(const char *input) {
     finish_building_values(&builder);
     fclose(file);
     source_filename = previous_filename;
+    size_t length = (size_t)(strrchr(path, '/') - path);
+    memcpy(project_root, path, length);
+    project_root[length] = '\0';
+    if (length == 0) strcpy(project_root, "/");
+}
+
+typedef struct LocalModule {
+    const char *name;
+    char path[PATH_MAX];
+    struct LocalModule *next;
+    struct LocalModule *parent;
+    int loaded;
+} LocalModule;
+
+static LocalModule *local_modules;
+
+static void free_local_module_graph(void) {
+    while (local_modules) {
+        LocalModule *module = local_modules;
+        local_modules = module->next;
+        free(module);
+    }
+}
+
+static _Noreturn void module_error(Value form, const char *message) {
+    fprintf(stderr, "%s:%zu: %s\n", source_filename,
+            form.source_line ? form.source_line : 1, message);
+    norn_exit(1);
+}
+
+static int valid_local_module_name(Value name) {
+    if (name.tag != SYM || name.as.symbol[0] < 'a' || name.as.symbol[0] > 'z')
+        return 0;
+    return name.as.symbol[strspn(name.as.symbol, "abcdefghijklmnopqrstuvwxyz0123456789-_")] == '\0';
+}
+
+static void print_module_cycle(const LocalModule *current, const LocalModule *first) {
+    if (current != first) print_module_cycle(current->parent, first);
+    fprintf(stderr, "%s -> ", current->name);
+}
+
+static void visit_local_imports(Value forms, LocalModule *parent, size_t depth,
+                                Value *first_import);
+
+static void visit_local_module(Value form, Value name, LocalModule *parent,
+                               size_t depth, Value *first_import) {
+    if (depth >= 256) module_error(form, "local module graph is too deep");
+    for (LocalModule *module = local_modules; module; module = module->next) {
+        if (strcmp(module->name, name.as.symbol) != 0) continue;
+        if (module->loaded) return;
+        fprintf(stderr, "%s:%zu: circular import: ", source_filename,
+                form.source_line ? form.source_line : 1);
+        print_module_cycle(parent, module);
+        fprintf(stderr, "%s\n", module->name);
+        norn_exit(1);
+    }
+
+    LocalModule *module = calloc(1, sizeof(*module));
+    if (!module) fail("out of memory");
+    module->name = name.as.symbol;
+    module->parent = parent;
+    module->next = local_modules;
+    local_modules = module;
+    int length = snprintf(module->path, sizeof(module->path), "%s/src/modules/%s.norn",
+                          project_root, module->name);
+    if (length < 0 || (size_t)length >= sizeof(module->path))
+        module_error(form, "local module path is too long");
+
+    struct stat info;
+    if (stat(module->path, &info) != 0 || !S_ISREG(info.st_mode)) {
+        fprintf(stderr, "%s:%zu: expected local module at %s\n", source_filename,
+                form.source_line ? form.source_line : 1, module->path);
+        norn_exit(1);
+    }
+    FILE *file = fopen(module->path, "rb");
+    if (!file) {
+        perror(module->path);
+        norn_exit(1);
+    }
+    const char *importer = source_filename;
+    source_filename = module->path;
+    Reader reader = {.file = file, .ch = ' ', .line = 1};
+    Value forms = nil();
+    Value *tail = &forms;
+    for (Value item = read_form(&reader, 0); item.tag != END; item = read_form(&reader, 0)) {
+        *tail = cons(item, nil());
+        tail = &tail->as.pair->rest;
+    }
+    fclose(file);
+    visit_local_imports(forms, module, depth + 1, first_import);
+    source_filename = importer;
+    module->loaded = 1;
+}
+
+static void visit_local_imports(Value forms, LocalModule *parent, size_t depth,
+                                Value *first_import) {
+    for (; forms.tag == PAIR; forms = rest(forms)) {
+        Value form = first(forms);
+        if (!starts(form, "import")) continue;
+        if (first_import->tag == NIL) *first_import = form;
+        Value arguments = rest(form);
+        if (arguments.tag != PAIR) module_error(form, "import expects a module path");
+        Value path = first(arguments);
+        if (!starts(path, "local"))
+            module_error(form, "external package imports are not implemented");
+        Value names = rest(path);
+        if (names.tag != PAIR || rest(names).tag != NIL ||
+            !valid_local_module_name(first(names)))
+            module_error(form, "expected a path of the form (local module-name)");
+        visit_local_module(form, first(names), parent, depth, first_import);
+    }
+}
+
+static void check_local_module_graph(Value forms) {
+    if (!project_root[0]) return;
+    Value first_import = nil();
+    visit_local_imports(forms, NULL, 0, &first_import);
+    free_local_module_graph();
+    if (first_import.tag != NIL)
+        module_error(first_import, "local module name resolution is not implemented");
 }
 
 int main(int argc, char **argv) {

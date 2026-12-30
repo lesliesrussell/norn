@@ -176,6 +176,31 @@ if ./nornc "$tmp/project/src/nested/main.norn" > "$tmp/invalid.ll" 2> "$tmp/erro
 fi
 grep -F 'src/norn.project:2: expected one project manifest form' "$tmp/error" >/dev/null
 
+# Report local module graph errors at the import that led to them.
+mkdir -p "$tmp/modules/src/modules"
+printf '%s\n' '(project modules)' > "$tmp/modules/norn.project"
+printf '%s\n' '; Entry point' '(import (local report) :as report)' > "$tmp/modules/src/main.norn"
+reject_module_graph() {
+    if ./nornc "$tmp/modules/src/main.norn" > "$tmp/invalid.ll" 2> "$tmp/error"; then
+        echo 'expected a local module graph diagnostic' >&2
+        exit 1
+    fi
+    grep -F "$1" "$tmp/error" >/dev/null
+    test ! -s "$tmp/invalid.ll"
+}
+reject_module_graph "src/main.norn:2: expected local module at $(cd "$tmp/modules" && pwd -P)/src/modules/report.norn"
+
+printf '%s\n' '(import (local format) :as format)' > "$tmp/modules/src/modules/report.norn"
+printf '%s\n' '; Shared formatting' '(import (local report) :as report)' > "$tmp/modules/src/modules/format.norn"
+reject_module_graph 'src/modules/format.norn:2: circular import: report -> format -> report'
+
+printf '%s\n' '(defun' > "$tmp/modules/src/modules/format.norn"
+reject_module_graph 'src/modules/format.norn:2: unterminated list'
+
+printf '%s\n' '(defun render () 42)' > "$tmp/modules/src/modules/format.norn"
+printf '%s\n' '(import (local format) :as other-format)' >> "$tmp/modules/src/main.norn"
+reject_module_graph 'src/main.norn:2: local module name resolution is not implemented'
+
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"
 test "$(./nornc --version)" = "nornc $version"
