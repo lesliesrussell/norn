@@ -7,6 +7,7 @@ accepts a single source file.
 
 ```text
 my-project/
+  norn.project
   src/
     main.norn
     modules/
@@ -47,6 +48,25 @@ A package may explicitly publish a shorter path such as `standard:json`.
 That mapping is part of its public interface. The loader never searches a
 package's libraries for a module with the right short name.
 
+## Project root and dependencies
+
+`norn.project` contains declarative Norn data:
+
+```lisp
+(project my-project
+  (dependencies standard thornton))
+```
+
+For a file input, `nornc` looks for the nearest `norn.project` starting at
+the entry file's directory and walking upward. The directory containing
+that file is the project root. External imports resolve under its
+`packages/` directory, and a package must be declared before the project
+can import it. A vendored directory alone does not declare a dependency.
+The first implementation reads the project file as data and uses the
+packages already on disk. It does not evaluate project code, fetch
+packages, or resolve versions. Standalone files without module
+declarations still compile without a project file.
+
 ## Imports and exports
 
 The grouped form names a library and lists the modules to import from it.
@@ -67,9 +87,30 @@ the importing module. The single-module shorthand
 `(import (thornton json json) :as json)` uses the same resolution rules.
 Names in `:only` are syntax and need no quotes.
 
-An import must refer to an exported name. A module's definitions are private
-by default. Explicit re-exports can preserve an interface when its
-implementation moves. A collision between imports reports both origins.
+```lisp
+(import (local report) :as report)
+```
+
+`local` is a reserved qualifier. In the project it resolves to
+`src/modules/report.norn`. Inside a vendored library it resolves to that
+library's own `src/modules/report.norn`. A library's local lookup does not
+fall back to the application's source.
+
+A module's definitions are private by default. Its `export` form declares
+the public names:
+
+```lisp
+(import (local csv) :as csv)
+
+(export render report
+        (csv:encode :as encode-csv))
+```
+
+Bare names in `export` name definitions in this module. A qualified entry
+can re-export a name that its defining module already exposes. It uses
+`:as` to give that definition a public name in the re-exporting module.
+A re-export preserves the defining identity, including for nominal types.
+There are no wildcard exports. An imported name must be public. A collision between imports reports both origins.
 Import order does not break ties. A package's available dependencies do not
 automatically enter a module's scope.
 
@@ -96,13 +137,14 @@ uses an exported macro, nominal type, and function. Test that importing a
 private helper fails and that a public macro can still emit a call to its
 own private helper. Cover aliases, selective and qualified access,
 collisions, file and line diagnostics, repeated imports, initialization
-order, and the single-file workflow. Run the regular and sanitizer suites
+order, re-exported type identity, and the single-file workflow. Verify
+that a vendored library resolves its own local modules, that undeclared
+dependencies fail even if present on disk, and that changing the working
+directory does not change the project root. Run the regular and sanitizer suites
 serially before merging `feature/modules`.
 
 ## Questions to settle in the design
 
-- The spelling of local imports and the export and re-export forms.
-- How projects identify their root and declare available dependencies.
 - The exact representation of public short module paths in the package
   interface.
 
