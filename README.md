@@ -68,6 +68,16 @@ runtime object, including one built for a cross-compilation target.
 
 For larger programs with sample inputs, see the [data-processing examples](examples/README.md).
 
+## Install the Codex skill
+
+The [Norn skill](skills/norn/SKILL.md) covers the language and project workflow,
+from toolchain setup and modules through offline builds and compiler tests.
+
+From this checkout, run `just install-skill`. It links the skill into
+`${CODEX_HOME:-$HOME/.codex}/skills/norn`. Keep the checkout at its current
+location so the link and documentation references continue to work.
+In a new Codex session, ask to use `$norn`.
+
 ## Common Lisp-style subset
 
 - Signed 64-bit integers, IEEE 754 binary64 floats, immutable byte strings,

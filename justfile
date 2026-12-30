@@ -28,6 +28,10 @@ build:
 install prefix="/usr/local" destdir="": build
     sh tools/install.sh {{quote(prefix)}} {{quote(destdir)}}
 
+# Link the repository's Norn skill into Codex.
+install-skill:
+    sh tools/install-skill.sh
+
 alias all := build
 alias nornc := build
 
