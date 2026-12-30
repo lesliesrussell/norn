@@ -5,6 +5,8 @@
 - Local and vendored modules support qualified and selective imports, explicit exports and re-exports, and dependency-ordered initialization.
 - Locked projects verify exact package revisions and vendored contents for offline builds.
 - `norn add` vendors exact Git dependencies from a configured registry or an explicit source. The source installer installs `norn` and `nornc` together.
+- The keg-only `norn-preview` Homebrew formula provides both commands alongside the stable install.
+- The repository includes a Norn workflow skill for Codex. Install it from a checkout with `just install-skill`.
 
 ## 0.3.0
 

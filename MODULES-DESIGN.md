@@ -1,7 +1,9 @@
 # Norn modules, libraries, and packages
 
-The released compiler accepts a single source file. On `feature/modules`,
-a project can import and call functions from local modules using a qualifier
+Stable v0.3.0 accepts a single source file. Use the
+[Homebrew preview](README.md#try-modules-and-packages) or a source checkout
+with module support for the workflow below. A project can import and call
+functions from local modules using a qualifier
 or `:only`. Modules can declare function types with `declaim` and `ftype`.
 Each imported module initializes once before its importers. Local functions
 and macros can be explicitly exported. A literal function or macro reference

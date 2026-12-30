@@ -26,6 +26,23 @@ nornc hello.norn -o hello
 
 The program prints `42`.
 
+### Try modules and packages
+
+The Homebrew preview installs both `norn` and `nornc` in a separate keg.
+Select it for the current shell to try modules, locked dependencies, and
+`norn add`.
+
+```sh
+brew tap lesliesrussell/norn
+brew trust --formula lesliesrussell/norn/norn-preview
+brew install lesliesrussell/norn/norn-preview
+export PATH="$(brew --prefix lesliesrussell/norn/norn-preview)/bin:$PATH"
+norn add --help
+```
+
+For project layout, imports, and a registry example, see the
+[module and package guide](MODULES-DESIGN.md).
+
 ## Build from source
 
 On macOS, install the Xcode Command Line Tools, `just`, and Python 3.
@@ -73,7 +90,8 @@ For larger programs with sample inputs, see the [data-processing examples](examp
 The [Norn skill](skills/norn/SKILL.md) covers the language and project workflow,
 from toolchain setup and modules through offline builds and compiler tests.
 
-From this checkout, run `just install-skill`. It links the skill into
+Run `just install-skill` from a source checkout that contains the skill.
+The command links it into
 `${CODEX_HOME:-$HOME/.codex}/skills/norn`. Keep the checkout at its current
 location so the link and documentation references continue to work.
 In a new Codex session, ask to use `$norn`.
