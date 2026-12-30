@@ -67,7 +67,7 @@ def check_publication_rollback(project, standard):
     assert sorted(path.name for path in project.iterdir()) == ["norn.project", "src"]
 
 
-def check(root):
+def check(root, bin_dir):
     upstream = root / "upstream"
     codec = package(upstream, "codec",
                     "(package codec (version \"1.0.0\"))\n",
@@ -89,7 +89,7 @@ def check(root):
     manifest.write_text("(project app ; preserve this comment\n)\n")
     main = source / "main.norn"
     main.write_text("(import standard:json :as json)\n(prin1 (json:encode 41))\n(terpri)\n")
-    add = (ROOT / "tools" / "norn", "add")
+    add = (bin_dir / "norn", "add")
     options = ("--source", standard, "--version", "1.0.0")
 
     saved_directory = Path.cwd()
@@ -151,11 +151,21 @@ def check(root):
     registry.unlink()
     assert run(source, *add, "standard:json") == "(import standard:json :as json)\n"
     assert snapshot(project) == installed
-    run(root, ROOT / "nornc", main, "-o", project / "app")
+    run(root, bin_dir / "nornc", main, "-o", project / "app")
     assert run(root, project / "app") == "42\n"
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        check(Path(directory).resolve())
+        root = Path(directory).resolve()
+        stage = root / "staging root"
+        stage.mkdir()
+        prefix = "/usr/local"
+        run(ROOT, "sh", "tools/install.sh", prefix, stage)
+        run(ROOT, "sh", "tools/install.sh", prefix, stage)
+        installed = root / "relocated tools"
+        (stage / prefix.lstrip("/")).rename(installed)
+        bin_dir = installed / "bin"
+        assert run(root, bin_dir / "nornc", "--version") == run(root, ROOT / "nornc", "--version")
+        check(root, bin_dir)
     print("norn add resolved the local registry, preserved pins, and built offline.")

@@ -38,6 +38,24 @@ just build
 /tmp/smoke
 ```
 
+### Install from a checkout
+
+Install the compiler and package command into a user-writable prefix.
+
+```sh
+just install "$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
+nornc --version
+norn add --help
+```
+
+The installer puts `norn` and `nornc` on the prefix's `bin` path and keeps
+the compiler, runtime object, and package tooling together in
+`libexec/norn`. The `norn` command uses Python 3 and Git. A second
+argument to `just install` specifies a staging root for packaging.
+See the [module and package guide](MODULES-DESIGN.md) for project setup
+and registry examples.
+
 Run `./nornc --version` to print the compiler version. See the [changelog](CHANGELOG.md) for release changes.
 
 An output ending in `.o` produces a Mach-O object for separate linking.

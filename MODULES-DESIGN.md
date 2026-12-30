@@ -162,11 +162,13 @@ listed as dependencies in its package manifest.
 
 ### Adding a dependency
 
-Run the checkout's `tools/norn` from the project or one of its subdirectories.
+Run `norn` from the project or one of its subdirectories. The
+[checkout installer](README.md#install-from-a-checkout) installs it alongside
+`nornc`. You can also invoke `tools/norn` directly from the checkout.
 This command adds the package that publishes `standard:json`.
 
 ```sh
-/path/to/norn/tools/norn add standard:json \
+norn add standard:json \
   --source https://example.org/standard.git --version 0.4.0
 ```
 
@@ -204,8 +206,7 @@ A registry maps package names to Git sources and recommended exact releases.
               :source (git "https://example.org/standard.git"))))
 ```
 
-Then run `tools/norn add standard:json` from the project, using the path to
-the tool in the Norn checkout. The registry path is relative to
+Then run `norn add standard:json` from the project. The registry path is relative to
 `norn.project`. Relative Git source paths in registry entries are relative
 to the registry file.
 

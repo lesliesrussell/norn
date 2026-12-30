@@ -24,6 +24,10 @@ default:
 build:
     {{guard}} {{recipe}} _build
 
+# Install both commands under an optional prefix and staging root.
+install prefix="/usr/local" destdir="": build
+    sh tools/install.sh {{quote(prefix)}} {{quote(destdir)}}
+
 alias all := build
 alias nornc := build
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Local and vendored modules support qualified and selective imports, explicit exports and re-exports, and dependency-ordered initialization.
+- Locked projects verify exact package revisions and vendored contents for offline builds.
+- `norn add` vendors exact Git dependencies from a configured registry or an explicit source. The source installer installs `norn` and `nornc` together.
+
 ## 0.3.0
 
 ### Added
