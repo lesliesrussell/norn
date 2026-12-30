@@ -17,7 +17,9 @@ and copy operations each need their own export. Module globals declared
 with `defvar` or `defparameter` are private by default. Exported globals can
 be read and assigned through qualified or selective imports and re-exports.
 Aliases share the defining binding. Local lexical variables shadow
-unqualified imports. Locked external packages are still pending.
+unqualified imports. External imports build from a verified on-disk lock,
+including short public names, grouped imports, and transitive dependencies.
+Dependency fetching and lockfile generation are still pending.
 
 ## Project layout
 
@@ -139,6 +141,24 @@ Resolve one version per dependency name in a project. If two constraints
 cannot both be satisfied, report both dependency chains. Each resolved name
 maps to one directory under `packages/`.
 
+### Vendored content digest
+
+Format 1 verifies a SHA-256 digest of the vendored package tree. Traverse
+directories depth-first with each directory's entries sorted by filename
+bytes. For each regular file, feed its relative path, a zero byte, its
+decimal byte length, a zero byte, and its contents into the digest.
+Directory entries themselves contribute no bytes. This includes the package
+manifest and all regular files under the vendored package root. Symbolic
+links and special files are rejected.
+
+The first implementation checks exact version strings, matching Git source
+URLs, and full lowercase 40-digit revision IDs. The revision identifies
+upstream provenance. The digest checks what is actually vendored. When an
+external module is requested, the compiler verifies the full locked graph
+from the root manifest before expanding any imported code. A vendored library
+can name sibling libraries in its own package and can import packages
+listed as dependencies in its package manifest.
+
 ### Adding a dependency
 
 `norn add standard:json` finds the package, verifies that it publishes
@@ -230,7 +250,7 @@ serially before merging `feature/modules`.
 
 ## Questions to settle in the design
 
-- The version constraint grammar, exact digest inputs, and command-line
+- The version range grammar and command-line
   syntax for an explicit source when adding a dependency.
 - The declaration and lockfile behavior for explicit local overrides.
 

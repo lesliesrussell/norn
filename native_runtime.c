@@ -8,6 +8,8 @@ extern void norn_entry(Env *);
 
 #ifdef NORN_COMPILER_DRIVER
 #include "norn_version.h"
+#include <CommonCrypto/CommonDigest.h>
+#include <dirent.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
 #include <spawn.h>
@@ -2564,6 +2566,8 @@ static void check_project_manifest(const char *input) {
 typedef struct LocalModule {
     const char *name;
     char path[PATH_MAX];
+    const char *library_root;
+    Value package;
     struct LocalModule *next;
     struct LocalModule *parent;
     struct LocalModule *ready_next;
@@ -2610,10 +2614,339 @@ static _Noreturn void module_error(Value form, const char *message) {
     norn_exit(1);
 }
 
+static Value module_entry(Value table, const char *name);
+
+static Value project_dependencies, locked_packages, verified_packages;
+
+static _Noreturn void package_error(const char *path, const char *message) {
+    fprintf(stderr, "%s: %s\n", path, message);
+    norn_exit(1);
+}
+
+static void require_package_path(int size, const char *path) {
+    if (size < 0 || size >= PATH_MAX) package_error(path, "package path is too long");
+}
+
+static Value package_read(const char *path) {
+    struct stat info;
+    if (lstat(path, &info) != 0 || !S_ISREG(info.st_mode))
+        package_error(path, "expected a regular package metadata file");
+    FILE *file = fopen(path, "rb");
+    if (!file) package_error(path, "could not read package metadata");
+    const char *previous = source_filename;
+    source_filename = path;
+    Reader reader = {.file = file, .ch = ' ', .line = 1};
+    Value form = read_form(&reader, 0);
+    whitespace(&reader);
+    if (form.tag != PAIR || reader.ch != EOF)
+        read_error(&reader, "expected one metadata form");
+    fclose(file);
+    source_filename = previous;
+    return form;
+}
+
+static int compare_package_entries(const struct dirent **left, const struct dirent **right) {
+    return strcmp((*left)->d_name, (*right)->d_name);
+}
+
+static void package_digest_tree(CC_SHA256_CTX *digest, const char *root, const char *relative,
+                                unsigned depth) {
+    if (depth > 64) package_error(root, "vendored package directory is too deep");
+    char path[PATH_MAX];
+    require_package_path(snprintf(path, sizeof(path), "%s%s%s", root,
+                                 *relative ? "/" : "", relative), root);
+    struct dirent **entries;
+    int count = scandir(path, &entries, NULL, compare_package_entries);
+    if (count < 0) package_error(path, "could not list vendored package");
+    for (int i = 0; i < count; ++i) {
+        const char *name = entries[i]->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+            free(entries[i]);
+            continue;
+        }
+        char child[PATH_MAX], full[PATH_MAX];
+        require_package_path(snprintf(child, sizeof(child), "%s%s%s", relative,
+                                     *relative ? "/" : "", name), path);
+        require_package_path(snprintf(full, sizeof(full), "%s/%s", root, child), path);
+        struct stat info;
+        if (lstat(full, &info) != 0) package_error(full, "could not inspect vendored file");
+        if (S_ISDIR(info.st_mode)) {
+            package_digest_tree(digest, root, child, depth + 1);
+        } else if (S_ISREG(info.st_mode)) {
+            FILE *file = fopen(full, "rb");
+            if (!file) package_error(full, "could not read vendored file");
+            char length[32];
+            int size = snprintf(length, sizeof(length), "%lld", (long long)info.st_size);
+            CC_SHA256_Update(digest, child, (CC_LONG)(strlen(child) + 1));
+            CC_SHA256_Update(digest, length, (CC_LONG)(size + 1));
+            unsigned char buffer[8192];
+            size_t bytes;
+            uint64_t total = 0;
+            while ((bytes = fread(buffer, 1, sizeof(buffer), file)) != 0) {
+                CC_SHA256_Update(digest, buffer, (CC_LONG)bytes);
+                total += bytes;
+            }
+            if (ferror(file) || total != (uint64_t)info.st_size)
+                package_error(full, "vendored file changed or could not be read");
+            fclose(file);
+        } else {
+            package_error(full, "vendored packages must contain only directories and regular files");
+        }
+        free(entries[i]);
+    }
+    free(entries);
+}
+
+static int package_text(Value value) {
+    return value.tag == STR && string_length(value.as.string) > 0 &&
+        strlen(string_text(value.as.string)) == string_length(value.as.string);
+}
+
+static int package_text_equal(Value left, Value right) {
+    return package_text(left) && package_text(right) && equal_strings(left.as.string, right.as.string);
+}
+
+static int package_hex(Value value, size_t size) {
+    return package_text(value) && string_length(value.as.string) == size &&
+        strspn(string_text(value.as.string), "0123456789abcdef") == size;
+}
+
+static Value package_property(Value options, const char *key) {
+    Value found = {.tag = UNSET};
+    for (; options.tag == PAIR; options = rest(rest(options))) {
+        if (rest(options).tag != PAIR)
+            package_error(source_filename, "missing package metadata property value");
+        if (!word(first(options), key)) continue;
+        if (found.tag != UNSET) package_error(source_filename, "duplicate package metadata property");
+        found = first(rest(options));
+    }
+    return found;
+}
+
+static Value package_field(Value fields, const char *key) {
+    return module_entry(fields, key);
+}
+
+static Value package_single(Value form) {
+    return form.tag == PAIR && rest(form).tag == NIL ? first(form) : nil();
+}
+
 static int valid_local_module_name(Value name) {
     if (name.tag != SYM || name.as.symbol[0] < 'a' || name.as.symbol[0] > 'z')
         return 0;
     return name.as.symbol[strspn(name.as.symbol, "abcdefghijklmnopqrstuvwxyz0123456789-_")] == '\0';
+}
+
+static Value exact_package_spec(Value declarations, Value name, const char *path) {
+    Value properties = module_entry(declarations, name.as.symbol);
+    if (properties.tag != PAIR)
+        package_error(path, "external import requires a declared dependency with version and source");
+    return properties;
+}
+
+static Value verify_locked_package(Value declarations, Value name, unsigned depth) {
+    if (depth > 64) package_error(source_filename, "package dependency graph is too deep");
+    Value expected = exact_package_spec(declarations, name, source_filename);
+    Value locked = module_entry(locked_packages, name.as.symbol);
+    Value version = package_property(locked, ":version");
+    Value expected_source = package_property(expected, ":source");
+    Value pinned_source = package_property(locked, ":source");
+    if (!package_text_equal(package_property(expected, ":version"), version) ||
+        !starts(expected_source, "git") || !starts(pinned_source, "git") ||
+        rest(expected_source).tag != PAIR || rest(pinned_source).tag != PAIR ||
+        rest(rest(expected_source)).tag != NIL ||
+        !package_text_equal(first(rest(expected_source)), first(rest(pinned_source))) ||
+        !package_hex(package_property(rest(rest(pinned_source)), ":commit"), 40))
+        package_error(source_filename, "norn.lock is stale or missing a declared package revision");
+    Value existing = module_entry(verified_packages, name.as.symbol);
+    if (existing.tag == PAIR) {
+        if (first(existing).tag == NIL)
+            package_error(source_filename, "cycle in locked package dependency graph");
+        return first(existing);
+    }
+
+    char root[PATH_MAX], path[PATH_MAX], canonical[PATH_MAX];
+    require_package_path(snprintf(root, sizeof(root), "%s/packages/%s", project_root,
+                                 name.as.symbol), project_root);
+    if (!realpath(root, canonical) || strcmp(root, canonical) != 0)
+        package_error(root, "missing vendored package or package path contains a symbolic link");
+    require_package_path(snprintf(path, sizeof(path), "%s/norn.project", root), root);
+    Value hash = package_property(locked, ":digest");
+    Value expected_hash = starts(hash, "sha256") ? package_single(rest(hash)) : nil();
+    if (!package_hex(expected_hash, CC_SHA256_DIGEST_LENGTH * 2))
+        package_error(path, "norn.lock must pin a SHA-256 package content digest");
+    CC_SHA256_CTX digest;
+    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
+    char hex[CC_SHA256_DIGEST_LENGTH * 2 + 1];
+    CC_SHA256_Init(&digest);
+    package_digest_tree(&digest, root, "", 0);
+    CC_SHA256_Final(bytes, &digest);
+    for (size_t i = 0; i < sizeof(bytes); ++i)
+        snprintf(hex + 2 * i, 3, "%02x", (unsigned)bytes[i]);
+    if (strcmp(hex, string_text(expected_hash.as.string)) != 0)
+        package_error(root, "vendored package content digest does not match norn.lock");
+
+    Value form = package_read(path);
+    if (!starts(form, "package") || rest(form).tag != PAIR ||
+        !word(first(rest(form)), name.as.symbol))
+        package_error(path, "package manifest name does not match the dependency");
+    Value fields = rest(rest(form));
+    if (!package_text_equal(package_single(package_field(fields, "version")), version))
+        package_error(path, "package version does not match norn.lock");
+    Value state = cons(nil(), nil());
+    verified_packages = cons(cons(name, state), verified_packages);
+    Value requires = package_field(fields, "dependencies");
+    Value pin_requires = package_property(locked, ":dependencies");
+    for (Value entries = requires; entries.tag == PAIR; entries = rest(entries)) {
+        Value entry = first(entries);
+        if (entry.tag != PAIR || !valid_local_module_name(first(entry)))
+            package_error(path, "expected a named dependency in package manifest");
+        Value dependency = first(entry);
+        int declared_in_lock = 0;
+        for (Value names = pin_requires; names.tag == PAIR; names = rest(names))
+            declared_in_lock |= word(first(names), dependency.as.symbol);
+        if (!declared_in_lock) package_error(path, "norn.lock is missing a transitive package dependency");
+        verify_locked_package(requires, dependency, depth + 1);
+    }
+    for (Value names = pin_requires; names.tag == PAIR; names = rest(names)) {
+        Value dependency = first(names);
+        if (!valid_local_module_name(dependency) ||
+            module_entry(requires, dependency.as.symbol).tag == NIL)
+            package_error(path, "norn.lock contains a stale transitive dependency");
+    }
+    if (pin_requires.tag != PAIR && pin_requires.tag != NIL)
+        package_error(path, "locked package dependencies must be a list");
+    state.as.pair->first = fields;
+    return fields;
+}
+
+static void load_package_lock(void) {
+    if (locked_packages.tag != UNSET) return;
+    char path[PATH_MAX];
+    require_package_path(snprintf(path, sizeof(path), "%s/norn.project", project_root), project_root);
+    Value manifest = package_read(path);
+    project_dependencies = package_field(rest(rest(manifest)), "dependencies");
+    require_package_path(snprintf(path, sizeof(path), "%s/norn.lock", project_root), project_root);
+    Value lock = package_read(path);
+    if (!starts(lock, "lock")) package_error(path, "expected a (lock ...) form");
+    Value format = package_single(package_field(rest(lock), "format"));
+    if (format.tag != INT || format.as.integer != 1) package_error(path, "unsupported lock format");
+    locked_packages = package_field(rest(lock), "packages");
+    verified_packages = nil();
+    for (Value entries = project_dependencies; entries.tag == PAIR; entries = rest(entries)) {
+        Value entry = first(entries);
+        if (entry.tag != PAIR || !valid_local_module_name(first(entry)))
+            package_error(path, "locked dependencies must declare a name, version, and source");
+        verify_locked_package(project_dependencies, first(entry), 0);
+    }
+    for (Value entries = locked_packages; entries.tag == PAIR; entries = rest(entries)) {
+        Value entry = first(entries);
+        if (entry.tag != PAIR || !valid_local_module_name(first(entry)) ||
+            module_entry(verified_packages, first(entry).as.symbol).tag == NIL)
+            package_error(path, "norn.lock contains an undeclared package");
+        if (module_entry(rest(entries), first(entry).as.symbol).tag != NIL)
+            package_error(path, "norn.lock contains duplicate package entries");
+    }
+}
+
+typedef struct {
+    Value name, package, qualifier;
+    const char *library_root;
+    const char *path;
+} ModulePath;
+
+static ModulePath resolve_module_path(Value form, const LocalModule *parent) {
+    Value args = rest(form);
+    if (args.tag != PAIR) module_error(form, "import expects a module path");
+    Value requested = first(args), name = nil(), package = nil(), library = nil(), public_name = nil();
+    const char *root = parent && parent->library_root ? parent->library_root : project_root;
+    if (starts(requested, "local")) {
+        name = package_single(rest(requested));
+        if (parent) package = parent->package;
+    } else {
+        load_package_lock();
+        if (requested.tag == SYM) {
+            const char *text = requested.as.symbol;
+            const char *colon = strchr(text, ':');
+            if (!colon || colon == text || (size_t)(colon - text) >= PATH_MAX)
+                module_error(form, "expected package:public-module");
+            char prefix[PATH_MAX];
+            memcpy(prefix, text, (size_t)(colon - text));
+            prefix[colon - text] = '\0';
+            package = symbol(intern_symbol(prefix));
+            public_name = symbol(colon + 1);
+            if (!valid_local_module_name(public_name))
+                module_error(form, "invalid public module name");
+        } else if (requested.tag == PAIR && rest(requested).tag == PAIR &&
+                   rest(rest(requested)).tag == PAIR && rest(rest(rest(requested))).tag == NIL) {
+            package = first(requested);
+            library = first(rest(requested));
+            name = first(rest(rest(requested)));
+        } else {
+            module_error(form, "expected (package library module) or package:public-module");
+        }
+        if (!valid_local_module_name(package) || word(package, "local"))
+            module_error(form, "invalid dependency package name");
+        Value declarations = project_dependencies;
+        Value metadata = nil();
+        if (parent && parent->package.tag == SYM) {
+            Value owner = first(module_entry(verified_packages, parent->package.as.symbol));
+            if (word(parent->package, package.as.symbol))
+                metadata = owner;
+            else
+                declarations = package_field(owner, "dependencies");
+        }
+        if (metadata.tag == NIL) metadata = verify_locked_package(declarations, package, 0);
+        if (public_name.tag == SYM) {
+            Value mapping = module_entry(package_field(metadata, "public-modules"), public_name.as.symbol);
+            Value target = package_single(mapping);
+            if (target.tag != PAIR || rest(target).tag != PAIR || rest(rest(target)).tag != NIL)
+                module_error(form, "package does not publish this module shortcut");
+            library = first(target);
+            name = first(rest(target));
+        }
+        if (!valid_local_module_name(library))
+            module_error(form, "invalid library name");
+        char path[PATH_MAX];
+        require_package_path(snprintf(path, sizeof(path), "%s/packages/%s/libraries/%s",
+                                     project_root, package.as.symbol, library.as.symbol), project_root);
+        root = intern_symbol(path);
+    }
+    if (!valid_local_module_name(name))
+        module_error(form, "invalid module name");
+    char path[PATH_MAX];
+    require_package_path(snprintf(path, sizeof(path), "%s/src/modules/%s.norn", root,
+                                 name.as.symbol), root);
+    Value qualifier = public_name.tag == SYM ? public_name : name;
+    return (ModulePath){name, package, qualifier, root, intern_symbol(path)};
+}
+
+static Value normalize_package_imports(Value forms) {
+    Value result = nil();
+    Value *tail = &result;
+    for (; forms.tag == PAIR; forms = rest(forms)) {
+        Value form = first(forms);
+        Value args = starts(form, "import") ? rest(form) : nil();
+        Value path = args.tag == PAIR ? first(args) : nil();
+        if (path.tag != PAIR || starts(path, "local") || rest(path).tag != PAIR ||
+            rest(rest(path)).tag != NIL) {
+            *tail = cons(form, nil());
+            tail = &tail->as.pair->rest;
+            continue;
+        }
+        Value group = rest(args);
+        if (group.tag != PAIR) module_error(form, "grouped import needs at least one module");
+        for (; group.tag == PAIR; group = rest(group)) {
+            Value clause = first(group);
+            if (clause.tag != PAIR || !valid_local_module_name(first(clause)))
+                module_error(form, "expected a module clause in grouped import");
+            Value full_path = list3(first(path), first(rest(path)), first(clause));
+            Value declaration = cons(first(form), cons(full_path, rest(clause)));
+            *tail = cons(at_line(declaration, clause.source_line ? clause.source_line : form.source_line), nil());
+            tail = &tail->as.pair->rest;
+        }
+    }
+    return result;
 }
 
 static void print_module_cycle(const LocalModule *current, const LocalModule *first) {
@@ -2624,11 +2957,11 @@ static void print_module_cycle(const LocalModule *current, const LocalModule *fi
 static void visit_local_imports(Value forms, LocalModule *parent, size_t depth,
                                 Value *first_import);
 
-static void visit_local_module(Value form, Value name, LocalModule *parent,
+static void visit_local_module(Value form, ModulePath target, LocalModule *parent,
                                size_t depth, Value *first_import) {
     if (depth >= 256) module_error(form, "local module graph is too deep");
     for (LocalModule *module = local_modules; module; module = module->next) {
-        if (strcmp(module->name, name.as.symbol) != 0) continue;
+        if (strcmp(module->path, target.path) != 0) continue;
         if (module->loaded) return;
         SourceLocation location = source_location(form.source_line);
         fprintf(stderr, "%s:%zu: circular import: ", location.path, location.line);
@@ -2639,16 +2972,15 @@ static void visit_local_module(Value form, Value name, LocalModule *parent,
 
     LocalModule *module = calloc(1, sizeof(*module));
     if (!module) fail("out of memory");
-    module->name = name.as.symbol;
+    module->name = target.name.as.symbol;
+    module->library_root = target.library_root;
+    module->package = target.package;
     if (local_module_count == UINT32_MAX) module_error(form, "too many local modules");
     module->source_id = ++local_module_count;
     module->parent = parent;
     module->next = local_modules;
     local_modules = module;
-    int length = snprintf(module->path, sizeof(module->path), "%s/src/modules/%s.norn",
-                          project_root, module->name);
-    if (length < 0 || (size_t)length >= sizeof(module->path))
-        module_error(form, "local module path is too long");
+    strcpy(module->path, target.path);
 
     struct stat info;
     if (stat(module->path, &info) != 0 || !S_ISREG(info.st_mode)) {
@@ -2672,8 +3004,8 @@ static void visit_local_module(Value form, Value name, LocalModule *parent,
         tail = &tail->as.pair->rest;
     }
     fclose(file);
-    module->forms = forms;
-    visit_local_imports(forms, module, depth + 1, first_import);
+    module->forms = normalize_package_imports(forms);
+    visit_local_imports(module->forms, module, depth + 1, first_import);
     source_filename = importer;
     module->loaded = 1;
     *ready_tail = module;
@@ -2686,30 +3018,21 @@ static void visit_local_imports(Value forms, LocalModule *parent, size_t depth,
         Value form = first(forms);
         if (!starts(form, "import")) continue;
         if (first_import->tag == NIL) *first_import = form;
-        Value arguments = rest(form);
-        if (arguments.tag != PAIR) module_error(form, "import expects a module path");
-        Value path = first(arguments);
-        if (!starts(path, "local"))
-            module_error(form, "external package imports are not implemented");
-        Value names = rest(path);
-        if (names.tag != PAIR || rest(names).tag != NIL ||
-            !valid_local_module_name(first(names)))
-            module_error(form, "expected a path of the form (local module-name)");
-        visit_local_module(form, first(names), parent, depth, first_import);
+        visit_local_module(form, resolve_module_path(form, parent), parent, depth, first_import);
     }
 }
 
 static Value module_entry(Value table, const char *name) {
     for (; table.tag == PAIR; table = rest(table)) {
         Value entry = first(table);
-        if (word(first(entry), name)) return rest(entry);
+        if (entry.tag == PAIR && word(first(entry), name)) return rest(entry);
     }
     return nil();
 }
 
 static LocalModule *find_local_module(Value name) {
     for (LocalModule *module = local_modules; module; module = module->next)
-        if (word(name, module->name)) return module;
+        if (word(name, module->path)) return module;
     fail("missing loaded module");
 }
 
@@ -2999,7 +3322,8 @@ static void index_module_functions(LocalModule *module) {
 static void bind_module_import(LocalModule *module, Value form) {
     Value args = rest(form);
     SourceLocation location = source_location(form.source_line);
-    Value target_name = first(rest(first(args)));
+    ModulePath path = resolve_module_path(form, module);
+    Value target_name = symbol(path.path);
     LocalModule *target = find_local_module(target_name);
     Value alias = nil(), names = nil();
     int selective = 0;
@@ -3017,13 +3341,13 @@ static void bind_module_import(LocalModule *module, Value form) {
         } else
             module_error(form, "expected :as ALIAS or :only (NAME ...) on local import");
     }
-    if (!selective && alias.tag == NIL) alias = target_name;
+    if (!selective && alias.tag == NIL) alias = path.qualifier;
     if (alias.tag != NIL) {
         Value prior = module_entry(module->aliases, alias.as.symbol);
-        if (prior.tag == PAIR && !word(first(prior), target->name)) {
+        if (prior.tag == PAIR && !word(first(prior), target->path)) {
             fprintf(stderr, "%s:%zu: module alias %s conflicts between %s and %s\n",
                     location.path, location.line, alias.as.symbol,
-                    first(prior).as.symbol, target->name);
+                    find_local_module(first(prior))->name, target->name);
             norn_exit(1);
         }
         if (prior.tag == NIL)
@@ -3051,7 +3375,7 @@ static void bind_module_import(LocalModule *module, Value form) {
             norn_exit(1);
         }
         if (prior.tag == NIL)
-            module->selective = cons(cons(name, cons(first(entry), list2(target_name, first(rest(entry))))),
+            module->selective = cons(cons(name, cons(first(entry), list2(symbol(target->name), first(rest(entry))))),
                                      module->selective);
     }
 }
@@ -3205,12 +3529,13 @@ static Value expand_local_module(LocalModule *module, MacroContext *context) {
 
 static Value expand_project_program(Value forms) {
     if (!project_root[0]) return expand_program(forms);
+    forms = normalize_package_imports(forms);
     Value first_import = nil();
     visit_local_imports(forms, NULL, 0, &first_import);
     if (first_import.tag == NIL) return expand_program(forms);
 
     const char *entry_path = source_filename;
-    LocalModule entry = {.name = "entry", .forms = forms};
+    LocalModule entry = {.name = "entry", .forms = forms, .package = nil()};
     *ready_tail = &entry;
     MacroContext *context = macro_context(1);
     Value program = nil();

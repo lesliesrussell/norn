@@ -454,6 +454,100 @@ printf '%s\n' '(setf report:hidden 42)' >> "$tmp/modules/src/main.norn"
 reject_module_graph 'module report does not export hidden'
 
 
+# Build offline against a locked vendored package and its local dependency.
+package_project="$tmp/locked-project"
+vendor="$package_project/packages/standard"
+vendor_modules="$vendor/libraries/formats/src/modules"
+transitive="$package_project/packages/codec"
+codec_modules="$transitive/libraries/core/src/modules"
+sibling_modules="$vendor/libraries/shared/src/modules"
+mkdir -p "$package_project/src/modules" "$vendor_modules" "$codec_modules" "$sibling_modules"
+cat > "$package_project/norn.project" <<'NORN'
+(project demo
+  (dependencies (standard :version "0.4.0" :source (git "https://example.invalid/standard.git"))))
+NORN
+cat > "$vendor/norn.project" <<'NORN'
+(package standard
+  (version "0.4.0")
+  (dependencies (codec :version "1.0.0" :source (git "https://example.invalid/codec.git")))
+  (public-modules (json (formats json-core))))
+NORN
+cat > "$vendor_modules/json-core.norn" <<'NORN'
+(import (local support) :only (render))
+(export encode)
+(defun encode (x) (render x))
+NORN
+cat > "$vendor_modules/support.norn" <<'NORN'
+(import (standard shared helpers) :only (bump))
+(export render)
+(defun render (x) (bump x))
+NORN
+cat > "$sibling_modules/helpers.norn" <<'NORN'
+(import (codec core increment) :only (increment))
+(export bump)
+(defun bump (x) (increment x))
+NORN
+printf '%s\n' '(package codec (version "1.0.0"))' > "$transitive/norn.project"
+printf '%s\n' '(export increment)' '(defun increment (x) (+ x 1))' > "$codec_modules/increment.norn"
+printf '%s\n' '(export render)' '(defun render (x) (+ x 100))' > "$package_project/src/modules/support.norn"
+cat > "$package_project/src/main.norn" <<'NORN'
+(import standard:json)
+(import (standard formats) (json-core :only (encode)))
+(import (local support) :as support)
+(prin1 (list (json:encode 41) (encode 16) (support:render 1)))
+(terpri)
+NORN
+digest=$(python3 tests/package-digest.py "$vendor")
+codec_digest=$(python3 tests/package-digest.py "$transitive")
+cat > "$package_project/norn.lock" <<NORN
+(lock (format 1)
+  (packages
+    (standard :version "0.4.0"
+              :source (git "https://example.invalid/standard.git" :commit "0123456789012345678901234567890123456789")
+              :digest (sha256 "$digest")
+              :dependencies (codec))
+    (codec :version "1.0.0"
+           :source (git "https://example.invalid/codec.git" :commit "0123456789012345678901234567890123456789")
+           :digest (sha256 "$codec_digest")
+           :dependencies ())))
+NORN
+(cd "$tmp/unrelated" && "$root/nornc" "$package_project/src/main.norn" -o "$package_project/app")
+"$package_project/app" > "$package_project/actual"
+printf '%s\n' '(42 17 101)' > "$package_project/expected"
+cmp "$package_project/expected" "$package_project/actual"
+
+reject_locked_package() {
+    if ./nornc "$package_project/src/main.norn" > "$package_project/invalid.ll" 2> "$tmp/error"; then
+        echo 'expected a package verification diagnostic' >&2
+        exit 1
+    fi
+    grep -F "$1" "$tmp/error" >/dev/null
+    test ! -s "$package_project/invalid.ll"
+}
+
+cp "$package_project/norn.project" "$package_project/project-original"
+sed 's/0.4.0/0.5.0/' "$package_project/project-original" > "$package_project/norn.project"
+reject_locked_package 'norn.lock is stale'
+mv "$package_project/project-original" "$package_project/norn.project"
+
+mv "$vendor" "$package_project/standard-hidden"
+reject_locked_package 'missing vendored package'
+mv "$package_project/standard-hidden" "$vendor"
+
+
+cp "$package_project/norn.lock" "$package_project/lock-original"
+sed 's/:dependencies (codec)/:dependencies ()/' "$package_project/lock-original" > "$package_project/norn.lock"
+reject_locked_package 'norn.lock is missing a transitive package dependency'
+mv "$package_project/lock-original" "$package_project/norn.lock"
+
+cp "$package_project/src/main.norn" "$package_project/main-original"
+printf '%s\n' '(import (codec core increment))' >> "$package_project/src/main.norn"
+reject_locked_package 'external import requires a declared dependency'
+mv "$package_project/main-original" "$package_project/src/main.norn"
+
+printf '%s\n' '; local edit' >> "$vendor_modules/support.norn"
+reject_locked_package 'vendored package content digest does not match norn.lock'
+
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"
 test "$(./nornc --version)" = "nornc $version"
