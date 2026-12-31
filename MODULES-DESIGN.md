@@ -23,6 +23,12 @@ including short public names, grouped imports, and transitive dependencies.
 The checkout's `tools/norn add` command can use a local registry or an
 explicit Git source to vendor an exact release and generate its lockfile.
 
+NornPy is an example of a separate package with a public Norn API and a
+narrow internal runtime dependency. Projects import `nornpy:tensor`
+after vendoring it. Its Accelerate-enabled checkout requires a compiler
+and runtime with the native matrix primitive. See the
+[bridge design](DESIGN.md#native-float64-matrix-multiplication).
+
 ## Project layout
 
 ```text

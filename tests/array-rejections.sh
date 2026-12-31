@@ -133,3 +133,20 @@ reject 'branches with an array result need the same array type' <<'NORN'
 (defun bad (condition)
   (if condition (make-array 1 :element-type 'fixnum) (to-sexp 0)))
 NORN
+
+reject 'argument type mismatch' <<'NORN'
+(let* ((input (make-array 1 :element-type 'fixnum))
+       (out (make-array 1 :element-type 'float)))
+  (%try-f64-gemm input input (mut out) 1 1 1))
+NORN
+
+reject 'array argument requires mut or move' <<'NORN'
+(let* ((input (make-array 1 :element-type 'float))
+       (out (make-array 1 :element-type 'float)))
+  (%try-f64-gemm input input out 1 1 1))
+NORN
+
+reject 'cannot mutably borrow an array already borrowed' <<'NORN'
+(let* ((input (make-array 1 :element-type 'float)))
+  (%try-f64-gemm input input (mut input) 1 1 1))
+NORN

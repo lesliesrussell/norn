@@ -4,6 +4,10 @@ static _Noreturn void norn_exit(int status);
 #define NORN_EXIT norn_exit
 #include "norn_runtime.h"
 #include <unistd.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <pthread.h>
+#endif
 
 extern void norn_entry(Env *);
 
@@ -1519,6 +1523,69 @@ typedef struct NativeArray {
     uint64_t items[];
 } NativeArray;
 _Static_assert(offsetof(NativeArray, items) == 16, "LLVM array layout");
+
+#ifdef __APPLE__
+/* The legacy cblas ABI uses signed int dimensions. Resolve the system
+   framework lazily so linking and nonnumeric programs need no extra flags. */
+typedef void (*NornDgemm)(int, int, int, int, int, int,
+                          double, const double *, int, const double *, int,
+                          double, double *, int);
+static pthread_once_t dgemm_once = PTHREAD_ONCE_INIT;
+static NornDgemm dgemm;
+
+static void load_dgemm(void) {
+    if (getenv("NORN_DISABLE_ACCELERATE")) return;
+    void *library = dlopen("/System/Library/Frameworks/Accelerate.framework/Accelerate",
+                           RTLD_LAZY | RTLD_LOCAL);
+    if (!library) return;
+    void *address = dlsym(library, "cblas_dgemm");
+    if (!address) {
+        dlclose(library);
+        return;
+    }
+    _Static_assert(sizeof(dgemm) == sizeof(address), "POSIX function address size");
+    memcpy(&dgemm, &address, sizeof(dgemm));
+    /* Keep the framework loaded for the lifetime of the cached function. */
+}
+#endif
+
+static int f64_matrix_matches(const NativeArray *array, uint64_t rows, uint64_t columns) {
+    const uint64_t max_elements = (SIZE_MAX - sizeof(NativeArray)) / sizeof(uint64_t);
+    /* The exact float element type has been checked by the compiler.
+       -1 is the runtime's unboxed, non-reference storage class. */
+    return array && array->element_kind == -1 &&
+           (rows == 0 || columns <= max_elements / rows) &&
+           array->length == rows * columns;
+}
+
+uint64_t nr_try_f64_gemm(const NativeArray *left, const NativeArray *right, NativeArray *out,
+                         int64_t rows, int64_t inner, int64_t columns) {
+    if (rows < 0 || inner < 0 || columns < 0 || out == left || out == right ||
+        !f64_matrix_matches(left, (uint64_t)rows, (uint64_t)inner) ||
+        !f64_matrix_matches(right, (uint64_t)inner, (uint64_t)columns) ||
+        !f64_matrix_matches(out, (uint64_t)rows, (uint64_t)columns))
+        fail("invalid float matrix buffers for matrix multiplication");
+    if (out->length == 0) return 1;
+    if (inner == 0) {
+        memset(out->items, 0, (size_t)out->length * sizeof(*out->items));
+        return 1;
+    }
+#ifdef __APPLE__
+    if (rows > INT_MAX || inner > INT_MAX || columns > INT_MAX ||
+        pthread_once(&dgemm_once, load_dgemm) != 0 || !dgemm)
+        return 0;
+    enum { CBLAS_ROW_MAJOR = 101, CBLAS_NO_TRANS = 111 };
+    _Static_assert(sizeof(double) == sizeof(uint64_t), "binary64 array layout");
+    dgemm(CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
+          (int)rows, (int)columns, (int)inner, 1.0,
+          (const double *)left->items, (int)inner,
+          (const double *)right->items, (int)columns,
+          0.0, (double *)out->items, (int)columns);
+    return 1;
+#else
+    return 0;
+#endif
+}
 
 typedef struct ArrayOwner ArrayOwner;
 struct ArrayOwner {

@@ -85,6 +85,11 @@ For language syntax and differences from Common Lisp, see [LISP-COVERAGE.md](../
 - Export names explicitly. Constructors, case tags, readers, and predicates each need an export if public. Re-export with `(export (report:increment :as advance))`. Re-exports retain nominal type and global binding identity. A macro's literal references can resolve in its defining module, while passed expressions retain caller scope.
 - For a package, put `norn.project` and `libraries/<library>/src/modules/<module>.norn` at the package root. Publish stable short names in the manifest, for example `(package standard (version "0.4.0") (public-modules (json (formats json))))`. The exact-version Git workflow expects the corresponding `v0.4.0` tag.
 
+- Use the external NornPy package for dense float64 matrix operations.
+  Import `nornpy:tensor` and keep output arrays exclusively borrowed
+  for `matmul-into`. The accelerated checkout needs a matching compiler
+  and runtime. `NORN_DISABLE_ACCELERATE=1` exercises the scalar fallback.
+
 ## Add dependencies and verify offline builds
 
 Use either a configured local registry or an explicit Git source. For a registry, declare `(registry "norn.registry")` inside the project's manifest. The registry path is relative to the manifest. Relative Git source paths in the index are relative to the registry file.

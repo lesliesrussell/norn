@@ -33,9 +33,15 @@ Run `norn add --help` to see how to add a package. The
 [module and package guide](MODULES-DESIGN.md) covers project layout,
 imports, and locked offline builds. Install the
 [Norn Workers package](https://github.com/lesliesrussell/norn-workers)
-for process workers and the
+for process workers, the
 [Norn Formats package](https://github.com/lesliesrussell/norn-formats)
-for data codecs.
+for data codecs, and
+[NornPy](https://github.com/lesliesrussell/nornpy) for dense float64 arrays and matrices.
+
+The compiler and runtime in this checkout support NornPy's checked,
+zero-copy Accelerate backend. Applications use NornPy's matrix API.
+See the [numerical testing report](NUMERICAL-REPORT.md) for measurements,
+test coverage, and the worker experiments that led to it.
 
 For record-oriented data such as JSON Lines, use
 `(read-line (mut (standard-input)) 1048576)` with a byte limit appropriate

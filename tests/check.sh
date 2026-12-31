@@ -1374,6 +1374,27 @@ for mode in 1 2 3; do
 done
 printf '%s\n' 'Owned arrays, borrowing, bounds and cleanup passed.'
 
+./nornc tests/f64-gemm.norn -o "$tmp/f64-gemm.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/f64-gemm.o" "$tmp/debug-runtime.o" -o "$tmp/f64-gemm"
+env -u NORN_DISABLE_ACCELERATE "$tmp/f64-gemm" > "$tmp/actual"
+printf '%s\n' '(t 12.0 12.0 2.0)' '(t 0.0 0.0)' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+NORN_DISABLE_ACCELERATE=1 "$tmp/f64-gemm" > "$tmp/actual"
+printf '%s\n' '(nil 99.0 99.0 2.0)' '(t 0.0 0.0)' > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+cat > "$tmp/invalid-gemm.norn" <<'NORN'
+(let* ((a (make-array 1 :element-type 'float))
+       (out (make-array 1 :element-type 'float)))
+  (%try-f64-gemm a a (mut out) 2 1 1))
+NORN
+./nornc "$tmp/invalid-gemm.norn" -o "$tmp/invalid-gemm.o"
+"$NORN_CC" -arch "$NORN_ARCH" "$tmp/invalid-gemm.o" "$tmp/debug-runtime.o" -o "$tmp/invalid-gemm"
+status=0
+"$tmp/invalid-gemm" > "$tmp/actual" 2> "$tmp/error" || status=$?
+test "$status" = 1
+grep -F 'invalid float matrix buffers for matrix multiplication' "$tmp/error" >/dev/null
+printf '%s\n' 'Checked float matrix multiplication and disabled-backend status passed.'
+
 . tests/aggregate-rejections.sh
 ./nornc tests/aggregates.norn -o "$tmp/aggregates.o"
 "$NORN_CC" -arch "$NORN_ARCH" "$tmp/aggregates.o" "$tmp/debug-runtime.o" -o "$tmp/aggregates"

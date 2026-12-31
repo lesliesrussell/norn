@@ -10,6 +10,8 @@
 - Bounded raw stream reads with `read-line`, including distinct typed results for EOF, an empty record, and an oversized line.
 - Native process transport supports the separately installed [Norn Workers package](https://github.com/lesliesrussell/norn-workers).
 
+- The NornPy package can use Apple Accelerate for dense float64 matrix products through a checked array borrow. The runtime loads Accelerate on demand, and NornPy retains its scalar fallback.
+
 ## 0.3.0
 
 ### Added

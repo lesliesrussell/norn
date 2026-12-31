@@ -1,0 +1,12 @@
+(let* ((left (make-array 4 :element-type 'float :initial-element 2.0))
+       (out (make-array 4 :element-type 'float :initial-element 99.0))
+       (already-filled (%try-f64-gemm left
+                                     (make-array 4 :element-type 'float :initial-element 3.0)
+                                     (mut out) 2 2 2)))
+  (prin1 (list already-filled (aref out 0) (aref out 3) (aref left 0)))
+  (terpri))
+(let* ((empty (make-array 0 :element-type 'float))
+       (out (make-array 6 :element-type 'float :initial-element 99.0))
+       (zeroed (%try-f64-gemm empty empty (mut out) 2 0 3)))
+  (prin1 (list zeroed (aref out 0) (aref out 5)))
+  (terpri))

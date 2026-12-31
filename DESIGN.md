@@ -179,8 +179,8 @@ An array cannot be an element type and cannot appear inside a list, a
 
 `(make-array size :element-type 'fixnum :initial-element value)`
 creates an owner. The element type is a literal type specifier.
-Fixnums default to zero if the initializer is omitted. Other element
-types require an initializer. Construction evaluates the size and
+Fixnums and floats default to zero if the initializer is omitted. Other
+element types require an initializer. Construction evaluates the size and
 initializer once and checks the size before allocation. `length`
 returns the fixed length. `(aref array index)` reads an element and
 `(setf (aref array index) value)` replaces one. Both reject negative
@@ -221,6 +221,31 @@ constructor length. For an array parameter, the compiler reads the
 length once. LLVM may use those values to prove an access is in bounds.
 A runtime cleanup chain links active slots so fatal errors drop
 their arrays, including an argument prepared for a call that never starts.
+
+### Native float64 matrix multiplication
+
+NornPy calls an internal, typed `%try-f64-gemm` operation on contiguous
+row-major storage. It takes two read-only float array borrows, one
+exclusive mutable float array borrow, and three fixnum dimensions
+in rows, inner, columns order. The ordinary array ownership checker
+rejects overlapping mutable borrows. The runtime validates dimensions
+and flat storage lengths and checks that the output owner differs
+from both inputs.
+
+On macOS the runtime resolves Accelerate's legacy `cblas_dgemm` once,
+on demand. Inputs and output use the original array payload addresses.
+The library call completes before any borrow ends. The adapter uses
+`alpha = 1`, `beta = 0`, and the row-major layout. An empty inner
+dimension fills the output with positive zero. If Accelerate is
+unavailable or its integer dimension limit is exceeded, the operation
+returns false and leaves the output alone. NornPy then runs the scalar
+kernel. Set `NORN_DISABLE_ACCELERATE=1` before launching a program to
+select the fallback for testing. Different accumulation orders can
+round differently.
+
+The [NornPy package](https://github.com/lesliesrussell/nornpy) owns the
+public shape, indexing, and matrix operations. Results and methodology
+are in the [numerical testing report](NUMERICAL-REPORT.md).
 
 ## Structs and unions
 
