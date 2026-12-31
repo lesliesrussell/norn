@@ -1,5 +1,14 @@
 # Working on Norn
 
+## Development freeze
+
+Once the modules and raw line input maintenance work has merged and the
+Homebrew preview points to that snapshot, development in this repository
+is frozen. Wait for the user to explicitly lift the freeze before making
+further repository changes, including source, tests, docs, or release refs.
+Read-only inspection and development in separate package repositories
+remain available.
+
 ## Machine rules
 
 - Run one Norn build or test suite at a time across all checkouts. Use the public Just recipes or run focused builds and tests through `python3 tools/run-guarded.py COMMAND`. The debug recipe already holds the lock while its clean checkout runs the inner suite.

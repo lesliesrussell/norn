@@ -294,8 +294,9 @@ order, re-exported type identity, and the single-file workflow. Verify
 that a vendored library resolves its own local modules, that undeclared
 dependencies fail even if present on disk, and that changing the working
 directory does not change the project root. Cover a valid locked dependency
-graph, stale manifests, missing packages, and content digest mismatches. Run the regular and sanitizer suites
-serially before merging `feature/modules`.
+graph, stale manifests, missing packages, and content digest mismatches.
+Run the regular and sanitizer suites serially before merging changes to
+the compiler or package tools.
 
 ## Questions to settle in the design
 

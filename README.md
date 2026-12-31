@@ -29,8 +29,8 @@ The program prints `42`.
 ### Try modules and packages
 
 The Homebrew preview installs both `norn` and `nornc` in a separate keg.
-Select it for the current shell to try modules, locked dependencies, and
-`norn add`.
+Select it for the current shell to use modules, locked dependencies,
+`norn add`, and bounded raw line input.
 
 ```sh
 brew tap lesliesrussell/norn
@@ -42,6 +42,13 @@ norn add --help
 
 For project layout, imports, and a registry example, see the
 [module and package guide](MODULES-DESIGN.md).
+
+For record-oriented data such as JSON Lines, use
+`(read-line (mut (standard-input)) 1048576)` with a byte limit appropriate
+to the application. Use `try` or `handle` for the typed failure. The
+result distinguishes EOF from an empty line. The reader strips LF and
+preserves other bytes. See the
+[raw line input contract](DESIGN.md#bounded-line-input).
 
 ## Build from source
 

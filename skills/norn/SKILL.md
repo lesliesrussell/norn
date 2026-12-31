@@ -69,6 +69,11 @@ Expect `42`. Use `nornc src/main.norn -o build/app.o` for a Mach-O object, or `n
 - Use `let*` for sequential bindings, `funcall` for a callable value, and `#'name` for a named function. Argument evaluation is left to right. Lists and strings are immutable. Arrays are owned resources. Check the language coverage before assuming a Common Lisp form or keyword is available.
 - Quoted homogeneous lists can become typed lists. Accessing a missing typed element raises an error. Check for absence first. String lengths, slices, and indices count UTF-8 bytes. Integer division uses `truncate`. IEEE floating-point division requires a float operand.
 - Use `try` to propagate a typed failure and `handle` to match the failure cases of a function declared with `:fails`. Check the declaration and call site when a value is inferred as mixed data or a failure union does not match.
+- For raw line input, call `(read-line (mut stream) max-bytes)`. Match
+  `(some (var text))` or `(none)` after handling the typed `data-error`.
+  Use a nonnegative limit appropriate to the data. The reader drops LF,
+  preserves CR and other bytes, and drains oversized lines before reporting
+  the failure so the caller can continue with the next record.
 - Start diagnostics at the reported file and line. Inspect the imported module's `export` form for visibility errors and check the alias at the call site. Imported macro evaluation errors can include both the use and definition locations. Reduce failures to a short fixture and verify the expected output or error.
 
 For language syntax and differences from Common Lisp, see [LISP-COVERAGE.md](../../LISP-COVERAGE.md). Use [DESIGN.md](../../DESIGN.md) for type, ownership, representation, and runtime rules. The [data-processing examples](../../examples/README.md) demonstrate commands, sample inputs, and typed readers.
