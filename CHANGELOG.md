@@ -9,6 +9,8 @@
 - The repository includes a Norn workflow skill for Codex. Install it from a checkout with `just install-skill`.
 - Bounded raw stream reads with `read-line`, including distinct typed results for EOF, an empty record, and an oversized line.
 - Native process transport supports the separately installed [Norn Workers package](https://github.com/lesliesrussell/norn-workers).
+- The worker transport can observe native child exit without discarding a buffered reply, cancel a child, and apply a caller-specified receive deadline.
+- Worker pools can send bounded text frames and distinguish successful replies, application errors, and malformed requests through the external Workers package.
 
 - The NornPy package can use Apple Accelerate for dense float64 matrix products through a checked array borrow. The runtime loads Accelerate on demand, and NornPy retains its scalar fallback.
 

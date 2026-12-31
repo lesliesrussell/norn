@@ -14,16 +14,34 @@ struct WorkerProcess {
     int64_t id, state;
     pid_t pid;
     int socket;
-    int pending;
+    int pending, exit_status;
 };
 
 static WorkerProcess *worker_processes;
 static int64_t next_worker_id;
 static int worker_cleanup_registered;
 static const char worker_ready[] = "NORN-WORKER-1\n";
+enum { WORKER_INTEGER_PENDING = 1, WORKER_TEXT_PENDING = 2, WORKER_TEXT_LIMIT = 65536 };
+
+/* Cache the exit status without discarding a reply already in the socket. */
+static int worker_observe(WorkerProcess *worker) {
+    if (worker->pid == 0) return 0;
+    int status;
+    pid_t result;
+    do {
+        result = waitpid(worker->pid, &status, WNOHANG);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0) return errno;
+    if (result > 0 && (WIFEXITED(status) || WIFSIGNALED(status))) {
+        worker->exit_status = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
+        worker->pid = 0;
+    }
+    return 0;
+}
 
 static void worker_stop(WorkerProcess *worker) {
     close(worker->socket);
+    if (worker->pid == 0) return;
     const struct timespec delay = {0, 10000000};
     for (int attempt = 0; attempt < 10; ++attempt) {
         pid_t status = waitpid(worker->pid, NULL, WNOHANG);
@@ -62,14 +80,15 @@ static int64_t worker_milliseconds(void) {
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
-static int worker_line(int fd, char *line, size_t capacity, size_t *length) {
+static int worker_line(int fd, char *line, size_t capacity, size_t *length, int timeout_ms,
+                       int chunked) {
     int64_t start = worker_milliseconds();
     if (start < 0) return errno;
     *length = 0;
     while (*length < capacity) {
         int64_t now = worker_milliseconds();
         if (now < 0) return errno;
-        int64_t remaining = start + 5000 - now;
+        int64_t remaining = start + timeout_ms - now;
         if (remaining <= 0) return ETIMEDOUT;
         struct pollfd input = {fd, POLLIN, 0};
         int ready = poll(&input, 1, (int)remaining);
@@ -78,12 +97,52 @@ static int worker_line(int fd, char *line, size_t capacity, size_t *length) {
             if (errno == EINTR) continue;
             return errno;
         }
-        ssize_t count = read(fd, line + *length, 1);
+        char *start_of_chunk = line + *length;
+        ssize_t count = read(fd, start_of_chunk, chunked ? capacity - *length : 1);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) return count < 0 ? errno : EPIPE;
-        if (line[(*length)++] == '\n') return 0;
+        *length += (size_t)count;
+        const char *newline = memchr(start_of_chunk, '\n', (size_t)count);
+        if (newline) return newline == line + *length - 1 ? 0 : EPROTO;
     }
     return EPROTO;
+}
+
+static int worker_text_write(int fd, const char *text) {
+    size_t count = strlen(text);
+    if (count > WORKER_TEXT_LIMIT) return EMSGSIZE;
+    if (memchr(text, '\n', count)) return EINVAL;
+    int64_t start = worker_milliseconds();
+    if (start < 0) return errno;
+    for (size_t sent = 0; sent <= count;) {
+        int64_t now = worker_milliseconds();
+        if (now < 0) return errno;
+        int64_t remaining = start + 5000 - now;
+        if (remaining <= 0) return ETIMEDOUT;
+        struct pollfd output = {fd, POLLOUT, 0};
+        int ready = poll(&output, 1, (int)remaining);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) return ready == 0 ? ETIMEDOUT : errno;
+        ssize_t written = send(fd, sent == count ? "\n" : text + sent,
+                               sent == count ? 1 : count - sent, MSG_DONTWAIT);
+        if (written < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (written <= 0) return written == 0 ? EPIPE : errno;
+        sent += (size_t)written;
+    }
+    return 0;
+}
+
+static int worker_text_stdout(const char *text) {
+    int type;
+    socklen_t size = sizeof(type);
+    if (getsockopt(STDOUT_FILENO, SOL_SOCKET, SO_TYPE, &type, &size) == 0)
+        return worker_text_write(STDOUT_FILENO, text);
+    if (errno != ENOTSOCK) return errno;
+    size_t count = strlen(text);
+    if (count > WORKER_TEXT_LIMIT) return EMSGSIZE;
+    if (memchr(text, '\n', count)) return EINVAL;
+    int code = worker_write(STDOUT_FILENO, text, count);
+    return code ? code : worker_write(STDOUT_FILENO, "\n", 1);
 }
 
 static int worker_spawn(WorkerProcess *worker, const char *path) {
@@ -119,7 +178,7 @@ static int worker_spawn(WorkerProcess *worker, const char *path) {
     worker->socket = pair[0];
     char greeting[sizeof(worker_ready) - 1];
     size_t length;
-    code = worker_line(worker->socket, greeting, sizeof(greeting), &length);
+    code = worker_line(worker->socket, greeting, sizeof(greeting), &length, 5000, 0);
     if (!code && (length != sizeof(greeting) || memcmp(greeting, worker_ready, length))) code = EPROTO;
     if (code) worker_stop(worker);
     return code;
@@ -133,9 +192,16 @@ static int worker_number(const char **cursor, int64_t *value) {
     return 1;
 }
 
+static WorkerProcess **worker_slot(int64_t id) {
+    WorkerProcess **slot = &worker_processes;
+    while (*slot && (*slot)->id != id) slot = &(*slot)->next;
+    return slot;
+}
+
 static int worker_dispatch(char op, int64_t id, int64_t value, const char *path, int64_t *result) {
     char buffer[64];
     if (op == 'h') return worker_write(STDOUT_FILENO, worker_ready, sizeof(worker_ready) - 1);
+    if (op == 'O') return worker_text_stdout(path);
     if (op == 'o') {
         int length = snprintf(buffer, sizeof(buffer), "%" PRId64 "\n", value);
         return worker_write(STDOUT_FILENO, buffer, (size_t)length);
@@ -158,10 +224,19 @@ static int worker_dispatch(char op, int64_t id, int64_t value, const char *path,
         return 0;
     }
 
-    WorkerProcess **slot = &worker_processes;
-    while (*slot && (*slot)->id != id) slot = &(*slot)->next;
+    WorkerProcess **slot = worker_slot(id);
     WorkerProcess *worker = *slot;
     if (!worker) return ESRCH;
+    if (op == 'i') {
+        int code = worker_observe(worker);
+        if (!code) *result = worker->pid ? 256 : worker->exit_status;
+        return code;
+    }
+    if (op == 'k') {
+        if (worker->pid && kill(worker->pid, SIGKILL) < 0 && errno != ESRCH) return errno;
+        worker_remove(slot);
+        return 0;
+    }
     if (op == 'q') {
         worker_remove(slot);
         return 0;
@@ -177,19 +252,33 @@ static int worker_dispatch(char op, int64_t id, int64_t value, const char *path,
         *result = worker->state;
         return 0;
     }
+    if (op == 'T') {
+        if (worker->pending) return EBUSY;
+        if (!worker->pid) return ESRCH;
+        int code = worker_text_write(worker->socket, path);
+        if (code) {
+            if (code != EMSGSIZE && code != EINVAL) worker_remove(slot);
+            return code;
+        }
+        worker->pending = WORKER_TEXT_PENDING;
+        return 0;
+    }
     if (op == 't') {
         if (worker->pending) return EBUSY;
+        if (!worker->pid) return ESRCH;
         int length = snprintf(buffer, sizeof(buffer), "%" PRId64 " %" PRId64 "\n",
                               worker->state, value);
         int code = worker_write(worker->socket, buffer, (size_t)length);
         if (code) { worker_remove(slot); return code; }
-        worker->pending = 1;
+        worker->pending = WORKER_INTEGER_PENDING;
         return 0;
     }
-    if (op == 'v') {
-        if (!worker->pending) return EINVAL;
+    if (op == 'v' || op == 'w') {
+        if (worker->pending != WORKER_INTEGER_PENDING) return EINVAL;
+        if (op == 'w' && (value <= 0 || value > INT_MAX)) return EINVAL;
         size_t length;
-        int code = worker_line(worker->socket, buffer, sizeof(buffer), &length);
+        int timeout_ms = op == 'v' ? 5000 : (int)value;
+        int code = worker_line(worker->socket, buffer, sizeof(buffer), &length, timeout_ms, 0);
         if (!code && token_integer((const unsigned char *)buffer, length - 1, result) <= 0)
             code = EPROTO;
         if (code) { worker_remove(slot); return code; }
@@ -198,6 +287,43 @@ static int worker_dispatch(char op, int64_t id, int64_t value, const char *path,
         return 0;
     }
     return EINVAL;
+}
+
+FileResult nr_worker_text_request(const NornString *word, const char *signature) {
+    const char *text = string_text(word);
+    size_t length = string_length(word);
+    const char *cursor = length >= 2 ? text + 2 : text;
+    int64_t id, timeout;
+    int code = EINVAL;
+    const NornString *result = NULL;
+    if (length >= 2 && text[0] == 'V' && text[1] == ' ' && !memchr(text, 0, length) &&
+        worker_number(&cursor, &id) && worker_number(&cursor, &timeout) &&
+        !*cursor && timeout > 0 && timeout <= INT_MAX) {
+        WorkerProcess **slot = worker_slot(id);
+        if (!*slot) code = ESRCH;
+        else if ((*slot)->pending == WORKER_TEXT_PENDING) {
+            char *buffer = malloc(WORKER_TEXT_LIMIT + 1);
+            if (!buffer) {
+                code = ENOMEM;
+                worker_remove(slot);
+            }
+            else {
+                size_t received;
+                code = worker_line((*slot)->socket, buffer, WORKER_TEXT_LIMIT + 1,
+                                   &received, (int)timeout, 1);
+                if (!code && memchr(buffer, 0, received)) code = EPROTO;
+                if (code) worker_remove(slot);
+                else {
+                    (*slot)->pending = 0;
+                    result = string_word(copy_string_bytes(buffer, received - 1));
+                }
+                free(buffer);
+            }
+        }
+    }
+    nr_release_string(word);
+    if (code) return file_failure("worker-process", code, signature);
+    return (FileResult){0, (uintptr_t)result};
 }
 
 FileResult nr_worker_request(const NornString *word, const char *signature) {
