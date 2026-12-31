@@ -1813,6 +1813,47 @@ static FileResult data_failure(NativeFile *file, size_t line, const char *reason
     return (FileResult){1, (uintptr_t)error};
 }
 
+FileResult nr_file_read_line(NativeFile *file, int64_t limit, const char *success,
+                             const char *failure) {
+    if (!file->readable) return data_failure(file, 1, "io-error", failure);
+    Reader *reader = typed_data_reader(file);
+    size_t line = reader->line;
+    if (limit < 0) return data_failure(file, line, "invalid-line-limit", failure);
+
+    reader->recover_io = 1;
+    if (!reader->has_lookahead) advance(reader);
+    if (reader->ch == EOF && !reader->io_error) {
+        reader->recover_io = 0;
+        return (FileResult){0, (uintptr_t)nr_record_new("option", "none", success, 0, NULL)};
+    }
+
+    size_t length = 0;
+    int too_long = 0;
+    while (reader->ch != EOF && reader->ch != '\n') {
+        if (length < (uint64_t)limit) {
+            unsigned char byte = (unsigned char)reader->ch;
+            append_token_bytes(&length, &byte, 1);
+        } else {
+            too_long = 1;
+        }
+        advance(reader);
+    }
+    if (reader->ch == '\n') {
+        /* Consume LF without waiting for the first byte of the next line. */
+        ++reader->line;
+        reader->ch = ' ';
+        reader->has_lookahead = 0;
+    }
+    reader->recover_io = 0;
+    if (reader->io_error) return data_failure(file, line, "io-error", failure);
+    if (too_long) return data_failure(file, line, "line-too-long", failure);
+
+    const char *bytes = length ? (const char *)token_scratch : "";
+    const NornString *value = string_word(copy_string_bytes(bytes, length));
+    RecordField field = {"value", 3, (uintptr_t)value};
+    return (FileResult){0, (uintptr_t)nr_record_new("option", "some", success, 1, &field)};
+}
+
 enum DataOperation { READ_FIXNUM, READ_STRING, ENTER_LIST, LEAVE_LIST, DATA_END, READ_FLOAT };
 static int read_short_fixnum(Reader *reader, uint64_t *word) {
     if (!reader->offset || reader->offset > reader->size) return 0;

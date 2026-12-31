@@ -697,6 +697,8 @@ done
 ./nornc tests/typed-reader.norn -o "$tmp/typed-reader.o"
 link_program "$tmp/typed-reader.o" "$tmp/typed-reader"
 python3 tests/typed-reader.py "$tmp/typed-reader"
+./nornc tests/raw-line.norn -o "$tmp/raw-line"
+python3 tests/raw-line.py "$tmp/raw-line"
 
 ./nornc tests/floats.norn -o "$tmp/floats.o"
 link_program "$tmp/floats.o" "$tmp/floats"

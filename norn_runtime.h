@@ -277,6 +277,7 @@ typedef struct {
     int fd;
     int recover_io;
     int io_error;
+    int has_lookahead;
     size_t list_depth;
     int ch;
     size_t line;
@@ -294,6 +295,7 @@ static inline ssize_t read_bytes(int fd, void *destination, size_t size) {
 }
 static inline void advance(Reader *r) {
     if (r->ch == '\n') ++r->line;
+    r->has_lookahead = 1;
     if (r->buffer) {
         if (r->offset == r->size) {
             if (r->interactive && fflush(stdout) == EOF) fail("output write failed");

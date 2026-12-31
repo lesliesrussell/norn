@@ -7,6 +7,7 @@
 - `norn add` vendors exact Git dependencies from a configured registry or an explicit source. The source installer installs `norn` and `nornc` together.
 - The keg-only `norn-preview` Homebrew formula provides both commands alongside the stable install.
 - The repository includes a Norn workflow skill for Codex. Install it from a checkout with `just install-skill`.
+- Bounded raw stream reads with `read-line`, including distinct typed results for EOF, an empty record, and an oversized line.
 
 ## 0.3.0
 

@@ -1,0 +1,49 @@
+(declaim
+  (ftype (function ((mut file) fixnum) (option string) :fails data-error) next)
+  (ftype (function ((option string)) fixnum) emit-line)
+  (ftype (function (string) fixnum :fails io-error) from-file))
+
+(defun next ((mut source) limit) (try (read-line (mut source) limit)))
+
+(defun emit-line (result)
+  (match result
+    ((some (var text)) (prin1 text) 0)
+    ((none) (prin1 'eof) 0))
+  (terpri)
+  0)
+
+(defun from-file (path)
+  (let* ((file (try (open path))))
+    (emit-line
+     (handle (next (mut file) 128)
+       ((data-failure _ _ _) (error 'unexpected-line-error))))
+    (emit-line
+     (handle (next (mut file) 128)
+       ((data-failure _ _ _) (error 'unexpected-line-error))))
+    0))
+
+(let* ((args (command-line-arguments))
+       (mode (first args)))
+  (cond
+    ((string= mode "file") (try (from-file (first (rest args)))))
+    ((string= mode "limited")
+     (emit-line (handle (read-line (mut (standard-input)) -1)
+                  ((data-failure _ (var line) (var reason))
+                   (prin1 (list line reason)) (terpri) (make-none (string)))))
+     (emit-line (try (read-line (mut (standard-input)) 0)))
+     (emit-line (handle (read-line (mut (standard-input)) 3)
+                  ((data-failure _ (var line) (var reason))
+                   (prin1 (list line reason)) (terpri) (make-none (string)))))
+     (emit-line (try (read-line (mut (standard-input)) 3)))
+     (emit-line (try (read-line (mut (standard-input)) 3))))
+    ((string= mode "wide")
+     (emit-line (try (read-line (mut (standard-input)) 200000)))
+     (emit-line (try (read-line (mut (standard-input)) 200000))))
+    ((string= mode "mixed")
+     (prin1 (try (read-fixnum (mut (standard-input))))) (terpri)
+     (emit-line (try (read-line (mut (standard-input)) 32)))
+     (prin1 (try (read-fixnum (mut (standard-input))))) (terpri)
+     (emit-line (try (read-line (mut (standard-input)) 32))))
+    (t
+     (emit-line (try (read-line (mut (standard-input)) 128)))
+     (emit-line (try (read-line (mut (standard-input)) 128))))))

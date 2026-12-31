@@ -333,6 +333,23 @@ The standard error union is `(defunion io-error
 file succeeds with the empty string. File reads and writes preserve zero bytes.
 File paths containing a zero byte fail with an I/O error before the OS call.
 
+### Bounded line input
+
+`(read-line (mut stream) max-bytes)` consumes one raw line. Its success
+type is `(option string)`. A clean end of file returns `none`. An empty
+line returns `some` with an empty string. An unterminated final line is
+returned normally. The returned string excludes LF and preserves all
+other bytes, including CR and zero bytes. The call does not wait for
+input beyond the line's LF.
+
+The byte limit is a nonnegative fixnum and counts bytes before LF.
+An invalid limit fails with `invalid-line-limit` without consuming input.
+A line above the limit is consumed through LF or EOF and fails with
+`line-too-long`. The next call can read the next line. The failure type
+is `data-error`, with the file and starting line. The operation shares
+the buffered input cursor with the typed readers. It does not apply
+their whitespace, comment, or string escape rules.
+
 ## Immutable strings
 
 A Norn string stores its byte length and payload. Heap strings carry a length
