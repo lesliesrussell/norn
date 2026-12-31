@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE
 static _Noreturn void norn_exit(int status);
 #define NORN_EXIT norn_exit
 #include "norn_runtime.h"
@@ -793,7 +794,7 @@ static void *bootstrap_record(size_t size) {
     return allocate_managed(size, MANAGED_BOOTSTRAP);
 }
 
-static inline Env *bind(Env *outer, int id, Value value) {
+static inline Env *bind_value(Env *outer, int id, Value value) {
     Env *env = bootstrap_record(sizeof(*env));
     *env = (Env){.id = id, .value = value, .outer = outer,
                  .temporary_next = building_values->environments};
@@ -1666,6 +1667,8 @@ static FileResult file_failure(const char *operation, int code, const char *sign
     NativeRecord *error = nr_record_new("io-error", "io-failure", signature, 2, fields);
     return (FileResult){1, (uintptr_t)error};
 }
+#include "worker_runtime.h"
+
 FileResult nr_parse_integer(const NornString *word, const char *signature) {
     int64_t value;
     int kind = token_integer((const unsigned char *)string_text(word), string_length(word), &value);

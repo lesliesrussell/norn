@@ -247,7 +247,7 @@ static inline Value unpack_word(uint64_t bits, uint64_t type) {
     }
 }
 #ifdef NORN_C_BOOTSTRAP
-static inline Env *bind(Env *outer, int id, Value value);
+static inline Env *bind_value(Env *outer, int id, Value value);
 static inline Value closure(size_t arity, Body body, Env *env);
 #endif
 static inline Value *slot(Env *env, int id) {

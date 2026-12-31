@@ -249,7 +249,7 @@ static Expr compile_fn(Value args, Binding *locals) {
     for (Binding *b = scope; b != locals; b = b->next) {
         --index;
         if (heap_bindings)
-            printf("env = bind(env, %d, args[%d]);\n", b->id, index);
+            printf("env = bind_value(env, %d, args[%d]);\n", b->id, index);
         else
             printf("Env local%d = {.id = %d, .value = args[%d], .outer = env}; env = &local%d;\n",
                    b->id, b->id, index, b->id);
@@ -295,7 +295,7 @@ static Expr compile_let(Value args, Binding *locals) {
     for (int i = 0; i < n; ++i) {
         int id = inits[i].id, initializer = inits[i].initializer.id;
         if (heap_bindings)
-            printf("env = bind(env, %d, e%d(env));\n", id, initializer);
+            printf("env = bind_value(env, %d, e%d(env));\n", id, initializer);
         else
             printf("Env local%d = {.id = %d, .value = e%d(env), .outer = env}; env = &local%d;\n",
                    id, id, initializer, id);

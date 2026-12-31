@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # Build the seed and both native generations with debug counts in a clean tree.
 tar -C "$root" -cf - justfile tools nornc.c bootstrap.norn native_runtime.c norn_runtime.h norn_version.h \
-    macro_runtime.h core-macros.norn core-library.norn tests examples benchmarks | tar -C "$tmp" -xf -
+    macro_runtime.h worker_runtime.h core-macros.norn core-library.norn tests examples benchmarks | tar -C "$tmp" -xf -
 
 export NORN_SANITIZER_CC="${CC:-cc}"
 export NORN_SANITIZER_WRAPPER="$tmp/sanitizer-cc"

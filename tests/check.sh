@@ -40,8 +40,8 @@ python3 tests/guard-limits.py
 ./build/norn-seed tests/bootstrap-bindings.norn > "$tmp/bootstrap-bindings.c"
 grep -E 'Env local[0-9]+.*\.value = args\[' "$tmp/bootstrap-bindings.c" >/dev/null
 grep -E 'Env local[0-9]+.*\.value = e[0-9]+\(env\)' "$tmp/bootstrap-bindings.c" >/dev/null
-grep -E 'env = bind\(env, [0-9]+, args\[' "$tmp/bootstrap-bindings.c" >/dev/null
-grep -E 'env = bind\(env, [0-9]+, e[0-9]+\(env\)' "$tmp/bootstrap-bindings.c" >/dev/null
+grep -E 'env = bind_value\(env, [0-9]+, args\[' "$tmp/bootstrap-bindings.c" >/dev/null
+grep -E 'env = bind_value\(env, [0-9]+, e[0-9]+\(env\)' "$tmp/bootstrap-bindings.c" >/dev/null
 "$NORN_CC" -arch "$NORN_ARCH" -O1 -std=c17 ${CPPFLAGS:-} -I. -Ibuild \
     "$tmp/bootstrap-bindings.c" -o "$tmp/bootstrap-bindings"
 "$tmp/bootstrap-bindings" > "$tmp/actual"

@@ -12,7 +12,7 @@ llvmflags := "-O3 -Wno-override-module"
 link_flags := "-Wl,-dead_strip"
 stage := env("STAGE", "Local run")
 rebuild := "sh " + quote(justfile_directory() + "/tools/rebuild.sh")
-headers := "norn_runtime.h norn_version.h macro_runtime.h build/norn_core_macros.h"
+headers := "norn_runtime.h norn_version.h macro_runtime.h worker_runtime.h build/norn_core_macros.h"
 guard := "python3 " + quote(justfile_directory() + "/tools/run-guarded.py")
 recipe := "just --justfile " + quote(justfile()) + " --working-directory " + quote(justfile_directory())
 
