@@ -7,20 +7,20 @@ description: Develop and debug Norn programs, modules, and packages. Use for .no
 
 ## Select the toolchain
 
-- For standalone programs, the stable Homebrew formula `lesliesrussell/norn/norn` provides `nornc`. For modules and packages, use a checkout with that support or the separate Homebrew formula `lesliesrussell/norn/norn-preview`.
-- On macOS, have the Xcode Command Line Tools available. To select the preview in the current shell, run the following. The trust step applies on Homebrew versions that require third-party formula trust.
+- On macOS, the Homebrew formula `lesliesrussell/norn/norn` installs both
+  `norn` and `nornc`. Install the Xcode Command Line Tools first. The trust
+  step applies on Homebrew versions that require third-party formula trust.
 
   ```sh
   brew tap lesliesrussell/norn
-  brew trust --formula lesliesrussell/norn/norn-preview
-  brew install lesliesrussell/norn/norn-preview
-  export PATH="$(brew --prefix lesliesrussell/norn/norn-preview)/bin:$PATH"
+  brew trust --formula lesliesrussell/norn/norn
+  brew install lesliesrussell/norn/norn
   command -v norn nornc
   norn add --help
   ```
 
 - From the Norn source checkout, use `just build`, then invoke `./nornc` and `./tools/norn`. To install both for use from other projects, run `just install "$HOME/.local"` and add `$HOME/.local/bin` to `PATH`. The package command needs Python 3 and Git.
-- Keep the compiler and its matching runtime object together. The driver locates `build/norn-runtime.o` relative to the resolved compiler executable. `NORN_RUNTIME` overrides it. Check the executable path when a stable and preview compiler report the same version.
+- Keep the compiler and its matching runtime object together. The driver locates `build/norn-runtime.o` relative to the resolved compiler executable. `NORN_RUNTIME` overrides it. Check the executable path when different builds report the same version.
 
 ## Start and run a project
 
@@ -113,4 +113,4 @@ For a reproducibility check, start from a fresh checkout of the committed consum
 - Read [AGENTS.md](../../AGENTS.md) before running builds or changing the compiler. Use the repository's guard and keep one Norn build or suite active across all checkouts. When the guard stops a job, report the reason and largest process before starting another job.
 - Run a focused regression exercising the normal compiler or package command. For a change that needs the full checks, run `just check` and then `just check-debug` sequentially. Report peak job RSS. The debug suite bootstraps in a clean tree and exercises the C runtime under sanitizers.
 - Follow the existing bootstrap and runtime implementation for language changes. Keep compiler support and developer tooling scoped to the request. For package workflow tests start with [tests/package-add.py](../../tests/package-add.py) and the module and lock fixtures in [tests/check.sh](../../tests/check.sh).
-- For a release, follow the approval and clean-checkout rules in `AGENTS.md`. Confirm the version and changelog agree, test the exact commit, and wait for explicit tagging approval. Update the stable Homebrew formula from the approved tag. The keg-only preview tracks an explicitly pinned development snapshot.
+- For a release, follow the approval and clean-checkout rules in `AGENTS.md`. Confirm the version and changelog agree, test the exact commit, and wait for explicit tagging approval. Update the Homebrew formula from the approved tag. Pin development snapshots to an exact tested commit and give them distinct package versions.

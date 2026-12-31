@@ -1,8 +1,7 @@
 # Norn modules, libraries, and packages
 
-Stable v0.3.0 accepts a single source file. Use the
-[Homebrew preview](README.md#try-modules-and-packages) or a source checkout
-with module support for the workflow below. A project can import and call
+Use the [Homebrew install](README.md#install-with-homebrew) or build from
+source for the workflow below. A project can import and call
 functions from local modules using a qualifier
 or `:only`. Modules can declare function types with `declaim` and `ftype`.
 Each imported module initializes once before its importers. Local functions

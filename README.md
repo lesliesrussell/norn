@@ -15,8 +15,9 @@ nornc --version
 ```
 
 The trust step applies to Homebrew versions that require explicit trust for
-third-party formulae. Homebrew links `nornc` into its `bin` directory and
-installs the matching runtime in the formula's private `libexec` directory.
+third-party formulae. The formula installs `norn` and `nornc` and keeps
+the matching runtime in its private `libexec` directory. It currently
+builds a pinned development snapshot from this repository.
 
 ```sh
 printf '(prin1 (+ 20 22))\n(terpri)\n' > hello.norn
@@ -26,22 +27,15 @@ nornc hello.norn -o hello
 
 The program prints `42`.
 
-### Try modules and packages
+### Modules and packages
 
-The Homebrew preview installs both `norn` and `nornc` in a separate keg.
-Select it for the current shell to use modules, locked dependencies,
-`norn add`, and bounded raw line input.
-
-```sh
-brew tap lesliesrussell/norn
-brew trust --formula lesliesrussell/norn/norn-preview
-brew install lesliesrussell/norn/norn-preview
-export PATH="$(brew --prefix lesliesrussell/norn/norn-preview)/bin:$PATH"
-norn add --help
-```
-
-For project layout, imports, and a registry example, see the
-[module and package guide](MODULES-DESIGN.md).
+Run `norn add --help` to see how to add a package. The
+[module and package guide](MODULES-DESIGN.md) covers project layout,
+imports, and locked offline builds. Install the
+[Norn Workers package](https://github.com/lesliesrussell/norn-workers)
+for process workers and the
+[Norn Formats package](https://github.com/lesliesrussell/norn-formats)
+for data codecs.
 
 For record-oriented data such as JSON Lines, use
 `(read-line (mut (standard-input)) 1048576)` with a byte limit appropriate

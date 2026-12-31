@@ -2,10 +2,7 @@
 
 ## Development freeze
 
-Once the modules and raw line input maintenance work has merged and the
-Homebrew preview points to that snapshot, development in this repository
-is frozen. Wait for the user to explicitly lift the freeze before making
-further repository changes, including source, tests, docs, or release refs.
+Compiler development stays frozen unless the user explicitly opens it.
 Read-only inspection and development in separate package repositories
 remain available.
 
