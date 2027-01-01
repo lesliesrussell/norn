@@ -1,0 +1,33 @@
+name: CLI snapshot verification
+on: [push]
+permissions:
+  contents: read
+jobs:
+  release-check:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5ce5d9e893c2d5b5485364b2e244043292a83f6e
+      - run: brew install just
+      - name: Verify clean release commit
+        run: |
+          test "$(git rev-parse HEAD)" = 5ce5d9e893c2d5b5485364b2e244043292a83f6e
+          test -z "$(git status --porcelain)"
+          just check
+          just check-debug
+      - name: Verify version-stamped installation
+        run: |
+          version=0.3.0.20270101.2
+          sed -i '' "s/^#define NORN_VERSION \"[^\"]*\"/#define NORN_VERSION \"$version\"/" norn_version.h
+          prefix="$RUNNER_TEMP/norn-release"
+          just install "$prefix"
+          for command in norn nornc; do
+            test "$("$prefix/bin/$command" -v)" = "$version"
+            test "$("$prefix/bin/$command" --version)" = "$version"
+          done
+          "$prefix/bin/norn" > "$RUNNER_TEMP/help.txt"
+          "$prefix/bin/norn" help | diff - "$RUNNER_TEMP/help.txt"
+          grep -F "$version" "$RUNNER_TEMP/help.txt"
+          grep -F 'add' "$RUNNER_TEMP/help.txt"
