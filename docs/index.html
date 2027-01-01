@@ -87,6 +87,17 @@
       </div>
     </section>
 
+    <section class="shell workloads" aria-labelledby="dependencies-heading">
+      <h2 id="dependencies-heading">Share the project. Keep the same dependencies.</h2>
+      <p><code>norn add</code> records the exact Git revision in <code>norn.lock</code> and vendors the library into the project. Commit those files with <code>norn.project</code>. On another machine, <code>nornc</code> verifies the vendored files and builds offline. We tested that workflow with the public NornPy and Workers packages. <a href="https://github.com/lesliesrussell/nornpy/tree/main/examples/matrix-pool">Try the matrix-pool project ↗</a></p>
+      <p>Common Lisp has a larger library ecosystem and a mature interactive workflow. In its traditional toolchain, ASDF declares what to build and load, and Quicklisp fetches libraries. ASDF version constraints specify minimums, so exact project-local versions take additional setup. Qlot provides a lockfile and can bundle dependencies. Norn includes locking, vendoring, and verification in its standard toolchain. <a href="https://asdf.common-lisp.dev/asdf/The-defsystem-grammar.html">ASDF manual ↗</a> · <a href="https://www.quicklisp.org/beta/faq.html">Quicklisp FAQ ↗</a> · <a href="https://github.com/fukamachi/qlot#tutorial">Qlot guide ↗</a></p>
+    </section>
+
+    <section class="shell workloads" aria-labelledby="reduction-heading">
+      <h2 id="reduction-heading">Typed reductions with less dispatch.</h2>
+      <p>On one Apple Silicon benchmark of 512 reductions over a 256-element fixnum list, Norn cut median batch time from 855 µs to 337 µs. The compiler used a direct arithmetic loop and preserved left-to-right accumulation and checked integer overflow. <a href="https://github.com/lesliesrussell/norn/blob/master/COMPILER-OPTIMIZATIONS.md">Read the benchmark notes ↗</a></p>
+    </section>
+
     <section class="quick" id="quickstart">
       <div class="shell section quick-grid">
         <div>

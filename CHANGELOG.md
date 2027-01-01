@@ -14,6 +14,8 @@
 
 - The NornPy package can use Apple Accelerate for dense float64 matrix products through a checked array borrow. The runtime loads Accelerate on demand, and NornPy retains its scalar fallback.
 - NornPy can use the checked Accelerate bridge for row-wise float64 softmax.
+- Homogeneous fixnum and float reductions with the built-in addition or multiplication callback can call a specialized arithmetic loop. Left-to-right evaluation and checked integer overflow are preserved.
+- LLVM can eliminate additional bounds checks once it sees that a fatal shape check never returns. The emitter also uses typed records for queued function entries and cleanup roots.
 
 ## 0.3.0
 

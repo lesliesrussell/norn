@@ -90,6 +90,11 @@ For language syntax and differences from Common Lisp, see [LISP-COVERAGE.md](../
   for `matmul-into`. The accelerated checkout needs a matching compiler
   and runtime. `NORN_DISABLE_ACCELERATE=1` exercises the scalar fallback.
 
+For a numeric list fold, use `(reduce #'+ items :initial-value 0)`
+or the multiplication equivalent. With a homogeneous fixnum or float
+list and a matching accumulator, Norn can specialize the built-in
+callback. The fold preserves input order and integer overflow checks.
+
 ## Add dependencies and verify offline builds
 
 Use either a configured local registry or an explicit Git source. For a registry, declare `(registry "norn.registry")` inside the project's manifest. The registry path is relative to the manifest. Relative Git source paths in the index are relative to the registry file.

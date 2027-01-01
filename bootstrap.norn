@@ -2682,6 +2682,39 @@
         ((word-list-type-p type) (llvm-list-operation 'retain value))
         ((function-type-p type) (llvm-closure-operation 'retain value)))
   value)
+(defunion ir-cleanup-root
+  (ir-reference-root (value sexp) (kind sexp))
+  (ir-resource-root (value sexp)))
+(defun llvm-cleanup-root (value kind)
+  (compiler-bootstrap
+    (if (eql kind 'array-owner)
+        (to-sexp (make-ir-resource-root (to-sexp value)))
+        (to-sexp (make-ir-reference-root (to-sexp value) (to-sexp kind))))
+    (list value kind)))
+
+(declaim (ftype (function (ir-cleanup-root) sexp) llvm-native-root-value llvm-native-root-kind))
+(compiler-bootstrap
+  (defun llvm-native-root-value (root)
+    (match root
+      ((ir-reference-root (var value) _) value)
+      ((ir-resource-root (var value)) value)))
+  (defun llvm-native-root-value (root) (checked-car root)))
+(compiler-bootstrap
+  (defun llvm-native-root-kind (root)
+    (match root
+      ((ir-reference-root _ (var kind)) kind)
+      ((ir-resource-root _) (to-sexp 'array-owner))))
+  (defun llvm-native-root-kind (root) (cadr root)))
+
+(defun llvm-root-value (root)
+  (compiler-bootstrap
+    (llvm-native-root-value (checked-record ir-cleanup-root (to-sexp root)))
+    (checked-car root)))
+(defun llvm-root-kind (root)
+  (compiler-bootstrap
+    (llvm-native-root-kind (checked-record ir-cleanup-root (to-sexp root)))
+    (cadr root)))
+
 (defun llvm-remove-transferred-root (value transferred)
   (when transferred
     (if (eql value (checked-car transferred))
@@ -2691,13 +2724,13 @@
 (defun llvm-release-roots-except (roots transferred)
   (when roots
     (let* ((root (checked-car roots))
-           (value (checked-car root))
+           (value (llvm-root-value root))
            (remaining (to-sexp (checked-cdr roots))))
       ; Multiple lexical owners can share an SSA word. A transfer skips one reference.
       (if (memberp value transferred)
           (llvm-release-roots-except remaining (llvm-remove-transferred-root value transferred))
           (progn
-            (llvm-release-reference value (cadr root))
+            (llvm-release-reference value (llvm-root-kind root))
             (llvm-release-roots-except remaining transferred))))))
 (defun llvm-release-roots (roots)
   (llvm-release-roots-except roots nil))
@@ -2993,7 +3026,7 @@
 (defun llvm-release-iteration-roots (roots boundary)
   (unless (eq roots boundary)
     (let* ((root (checked-car roots)))
-      (llvm-release-reference (checked-car root) (cadr root))
+      (llvm-release-reference (llvm-root-value root) (llvm-root-kind root))
       (llvm-release-iteration-roots (to-sexp (checked-cdr roots)) boundary))))
 (defun llvm-restart-iteration (tail)
   (ensure *llvm-iteration* '|local jump must be inside its local function|)
@@ -3045,7 +3078,7 @@
     (when (eql (array-parameter-mode type) 'move)
       (setq *llvm-array-transfers* (cons (llvm-resource-owner value (array-storage-type type)) *llvm-array-transfers*)))
     (when (and (null (owned-type-p type)) (llvm-owned-reference-p (if type type 'sexp)))
-      (setq *llvm-pending-arguments* (cons (list value (if type type 'sexp)) *llvm-pending-arguments*)))
+      (setq *llvm-pending-arguments* (cons (llvm-cleanup-root value (if type type 'sexp)) *llvm-pending-arguments*)))
     value))
 (defun llvm-argument-values (args locals globals)
   (when args
@@ -3053,7 +3086,7 @@
           (llvm-argument-values (to-sexp (checked-cdr args)) locals globals))))
 (defun llvm-owned-root-p (value roots)
   (when roots
-    (or (eql value (checked-car (checked-car roots)))
+    (or (eql value (llvm-root-value (checked-car roots)))
         (llvm-owned-root-p value (to-sexp (checked-cdr roots))))))
 (defun llvm-transferable-local (form locals)
   (let* ((name (if (and (consp form) (eql (checked-car form) 'widen-sexp))
@@ -3220,6 +3253,9 @@
     value))
 (defun llvm-static-closure (prefix id type)
   (llvm-closure-address (llvm-static-closure-id prefix id type)))
+(defunion ir-entry-request
+  (ir-owned-entry (name sexp))
+  (ir-borrowed-entry (name sexp) (mask list)))
 (defparameter *llvm-entry-queue* nil)
 (defparameter *llvm-requested-owned* nil)
 (defparameter *llvm-requested-borrowed* nil)
@@ -3227,7 +3263,13 @@
   (unless (memberp name (if borrowed *llvm-requested-borrowed* *llvm-requested-owned*))
     (if borrowed (setq *llvm-requested-borrowed* (cons name *llvm-requested-borrowed*))
         (setq *llvm-requested-owned* (cons name *llvm-requested-owned*)))
-    (setq *llvm-entry-queue* (cons (list name borrowed) *llvm-entry-queue*))))
+    (setq *llvm-entry-queue*
+      (cons (compiler-bootstrap
+              (if borrowed
+                  (to-sexp (make-ir-borrowed-entry (to-sexp name) (sexp-list-view (to-sexp borrowed))))
+                  (to-sexp (make-ir-owned-entry (to-sexp name))))
+              (list name borrowed))
+            *llvm-entry-queue*))))
 (defun llvm-named-closure (target slot globals)
   (or (cadr (scope-entry target *llvm-named-closures*))
       (let* ((constant (llvm-static-closure-id 'norn_function_ slot (llvm-entry-type target globals))))
@@ -3311,6 +3353,15 @@
                (let* ((pointer (llvm-value)))
                  (ir-line (list '|select i1 %v| flag '|, ptr @norn_static_closure_| constant '|, ptr null|))
                  pointer)))))))
+(defun llvm-known-call-target (form globals)
+  (when (and (consp form) (eql (checked-car form) 'function))
+    (let* ((name (cadr form)))
+      (when (and (symbolp name)
+                 (or (eql name *llvm-active-function*)
+                     (memberp name *llvm-initialized-functions*))
+                 (llvm-entry-type name globals))
+        name))))
+
 (defun llvm-indirect-call (args locals globals tail applyp)
   (let* ((operands (to-sexp (checked-cdr args)))
          (target (if applyp (checked-car args) (raw-call-target (checked-car args) operands locals globals)))
@@ -3321,7 +3372,7 @@
     (llvm-transfer-arguments callee packed locals globals tail nil (ftype-error type))))
 (defun llvm-resource-transfer-roots (slots)
   (when slots
-    (cons (list (checked-car slots) 'array-owner)
+    (cons (llvm-cleanup-root (checked-car slots) 'array-owner)
           (llvm-resource-transfer-roots (to-sexp (checked-cdr slots))))))
 (defun llvm-protect-enclosing-resources (owners transfers)
   (when (or owners transfers)
@@ -3332,7 +3383,7 @@
          (prior-transfers *llvm-array-transfers*)
          (pending *llvm-pending-arguments*)
          (protect (setq *llvm-pending-arguments*
-                         (cons (list (llvm-pointer-word callee) '(function nil sexp)) pending)))
+                         (cons (llvm-cleanup-root (llvm-pointer-word callee) '(function nil sexp)) pending)))
          (enclosing (llvm-protect-enclosing-resources prior-owners prior-transfers))
          (jump (and tail (or errors (null *llvm-error-context*))))
          (clear-owners (setq *llvm-array-call-owners* nil *llvm-array-transfers* nil))
@@ -3519,7 +3570,7 @@
              (pending (cadr rest)))
         (list (cons value (sexp-list-view (checked-car rest)))
               (if (and loan-p (null local))
-                  (cons (list value (or (scalar-kind form locals globals) 'sexp)) (sexp-list-view (to-sexp pending)))
+                  (cons (llvm-cleanup-root value (or (scalar-kind form locals globals) 'sexp)) (sexp-list-view (to-sexp pending)))
                   pending)))))
 
 (defun llvm-call (op args locals globals tail)
@@ -3714,7 +3765,7 @@
            (kind (llvm-constant (llvm-record-kind type)))
            (value (llvm-record-value (checked-car values) type locals globals)))
       (when (llvm-owned-reference-p type)
-        (setq *llvm-pending-arguments* (cons (list value type) *llvm-pending-arguments*)))
+        (setq *llvm-pending-arguments* (cons (llvm-cleanup-root value type) *llvm-pending-arguments*)))
       (llvm-save-value name (llvm-record-offset array offset))
       (llvm-save-value kind (llvm-record-offset array (+ offset 1)))
       (llvm-save-value value (llvm-record-offset array (+ offset 2))))
@@ -3765,7 +3816,7 @@
            (name (checked-car field))
            (value (llvm-record-value (cadr args) (cadr field) locals globals)))
       (when (llvm-owned-reference-p (cadr field))
-        (setq *llvm-pending-arguments* (cons (list value (cadr field)) *llvm-pending-arguments*)))
+        (setq *llvm-pending-arguments* (cons (llvm-cleanup-root value (cadr field)) *llvm-pending-arguments*)))
       (cons (list (aggregate-field-index name fields 0) value)
             (llvm-record-replacements (to-sexp (cddr args)) fields locals globals)))))
 (defun llvm-record-replace-fields (record replacements)
@@ -3780,7 +3831,7 @@
          (word (llvm-expression subject locals globals nil))
          (record (llvm-c-pointer word))
          (pending *llvm-pending-arguments*)
-         (protect (setq *llvm-pending-arguments* (cons (list word type) pending)))
+         (protect (setq *llvm-pending-arguments* (cons (llvm-cleanup-root word type) pending)))
          (fields (aggregate-variant-fields type nil))
          (replacements (llvm-record-replacements (to-sexp (checked-cdr args)) fields locals globals))
          (copy (llvm-value)))
@@ -3831,7 +3882,7 @@
     (llvm-pointer-word slot)))
 (defun llvm-array-slot (name value type)
   (let* ((word (llvm-resource-owner value type)))
-    (setq *llvm-owned-roots* (cons (list word 'array-owner) *llvm-owned-roots*))
+    (setq *llvm-owned-roots* (cons (llvm-cleanup-root word 'array-owner) *llvm-owned-roots*))
     (list name word type nil 'array-owner value)))
 (defun llvm-array-operand (form locals globals)
   (if (symbolp form)
@@ -3847,7 +3898,7 @@
          (pending *llvm-pending-arguments*)
          (protect (when (cadr operand)
                     (setq *llvm-pending-arguments*
-                      (cons (list (cadr operand) 'array-owner) pending))))
+                      (cons (llvm-cleanup-root (cadr operand) 'array-owner) pending))))
          (index (llvm-expression (cadr args) locals globals nil))
          (size (llvm-array-length (checked-car operand) array))
          (good (llvm-value))
@@ -3878,7 +3929,7 @@
 (defun llvm-array-call-borrow (form locals globals)
   (let* ((operand (llvm-array-operand form locals globals)))
     (when (cadr operand)
-      (setq *llvm-array-call-owners* (cons (list (cadr operand) 'array-owner) *llvm-array-call-owners*)))
+      (setq *llvm-array-call-owners* (cons (llvm-cleanup-root (cadr operand) 'array-owner) *llvm-array-call-owners*)))
     (checked-car operand)))
 (defun llvm-try-f64-gemm (args locals globals)
   (let* ((prior-owners *llvm-array-call-owners*)
@@ -4055,7 +4106,7 @@
          (left (llvm-c-pointer word))
          (pending *llvm-pending-arguments*)
          (type (if (eql name 'nr_string_equal) 'string 'sexp))
-         (protect (unless borrowed-left (setq *llvm-pending-arguments* (cons (list word type) pending))))
+         (protect (unless borrowed-left (setq *llvm-pending-arguments* (cons (llvm-cleanup-root word type) pending))))
          (borrowed-right (llvm-borrowed-local second locals))
          (right (llvm-c-pointer (if borrowed-right borrowed-right (llvm-expression second locals globals nil))))
          (result (llvm-value)))
@@ -4336,7 +4387,11 @@
                  ((eql op 'function)
                   (llvm-finish-value (llvm-function-value (checked-car args) locals globals) tail))
                  ((memberp op '(funcall apply))
-                  (llvm-indirect-call args locals globals tail (eql op 'apply)))
+                  (let* ((direct (when (eql op 'funcall)
+                                   (llvm-known-call-target (checked-car args) globals))))
+                    (if direct
+                        (llvm-call direct (to-sexp (checked-cdr args)) locals globals tail)
+                        (llvm-indirect-call args locals globals tail (eql op 'apply)))))
                  ((eql op 'function-to-sexp)
                   (let* ((closure (llvm-c-pointer (llvm-expression (checked-car args) locals globals nil)))
                          (boxed (llvm-value)))
@@ -4475,7 +4530,7 @@
          (left (when word (llvm-c-pointer word)))
          (pending *llvm-pending-arguments*)
          (protect (when (and word (null loan-left))
-                    (setq *llvm-pending-arguments* (cons (list word 'sexp) pending))))
+                    (setq *llvm-pending-arguments* (cons (llvm-cleanup-root word 'sexp) pending))))
          (right (when (to-sexp (= 2 (checked-integer arity)))
                   (llvm-c-pointer (if loan-right loan-right (llvm-mixed-argument second locals globals)))))
          (result (llvm-value)))
@@ -4525,7 +4580,7 @@
                          (t value)))
              (reference (if (eql mutable t) 'cell-reference type)))
         (when (llvm-owned-reference-p reference)
-          (setq *llvm-owned-roots* (cons (list slot reference) *llvm-owned-roots*)))
+          (setq *llvm-owned-roots* (cons (llvm-cleanup-root slot reference) *llvm-owned-roots*)))
         (list name slot type nil mutable))))
 (defun llvm-typed-parameters (params body)
   (when params
@@ -4622,7 +4677,7 @@
 (defun llvm-mixed-argument-values (args locals globals)
   (when args
     (let* ((value (llvm-mixed-argument (checked-car args) locals globals)))
-      (setq *llvm-pending-arguments* (cons (list value 'sexp) *llvm-pending-arguments*))
+      (setq *llvm-pending-arguments* (cons (llvm-cleanup-root value 'sexp) *llvm-pending-arguments*))
       (cons value (llvm-mixed-argument-values (to-sexp (checked-cdr args)) locals globals)))))
 (defun llvm-mixed-transfer (target arguments locals globals tail)
   (let* ((pointer (llvm-c-pointer target))
@@ -4786,20 +4841,37 @@
 
 ; Calls and closure creation queue the precise entry they use. Lowering a
 ; body can discover further direct calls and deferred lambda bodies.
+(defun llvm-emit-queued-entry (name borrows definitions globals)
+  (let* ((form (cadr (scope-entry name definitions))))
+    (source-context form)
+    (setq *llvm-active-function* name)
+    (llvm-function-definition form globals borrows)
+    (setq *llvm-active-function* nil)))
+
+(declaim (ftype (function (ir-entry-request sexp sexp) fixnum) llvm-emit-entry-request))
+(compiler-bootstrap
+  (defun llvm-emit-entry-request (entry definitions globals)
+    (match entry
+      ((ir-owned-entry (var name))
+       (llvm-emit-queued-entry name nil definitions globals)
+       0)
+      ((ir-borrowed-entry (var name) (var mask))
+       (llvm-emit-queued-entry name (to-sexp mask) definitions globals)
+       0)))
+  (defun llvm-emit-entry-request (entry definitions globals) 0))
+
 (defun llvm-reachable-code (definitions globals)
   (if *llvm-entry-queue*
-      (let* ((entry (checked-car *llvm-entry-queue*))
-             (name (checked-car entry))
-             (form (cadr (scope-entry name definitions))))
+      (let* ((entry (checked-car *llvm-entry-queue*)))
         (setq *llvm-entry-queue* (to-sexp (checked-cdr *llvm-entry-queue*)))
-        (source-context form)
-        (setq *llvm-active-function* name)
-        (llvm-function-definition form globals (cadr entry))
-        (setq *llvm-active-function* nil)
+        (compiler-bootstrap
+          (to-sexp (llvm-emit-entry-request (checked-record ir-entry-request entry) definitions globals))
+          (llvm-emit-queued-entry (checked-car entry) (cadr entry) definitions globals))
         (llvm-reachable-code definitions globals))
       (when *llvm-lambdas*
         (llvm-lambda-bodies globals)
         (llvm-reachable-code definitions globals))))
+
 (defun llvm-global-declarations (bindings)
   (when bindings
     (let* ((slot (cadr (checked-car bindings))))
@@ -4977,7 +5049,7 @@
   (instruction '|declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)|)
   (instruction '|declare void @nr_overflow() noreturn|)
   (instruction '|declare void @nr_uninitialized() noreturn|)
-  (instruction '|declare void @nr_scalar_error(ptr)|)
+  (instruction '|declare void @nr_scalar_error(ptr) noreturn|)
   (instruction '|declare ptr @nr_read_sexp()|)
   (instruction '|declare i32 @nr_is_integer(ptr)|)
   (instruction '|declare i32 @nr_is_pair(ptr)|)
@@ -5336,6 +5408,30 @@
          (adapter (list 'lambda params (cons 'declare (list-callback-declarations params argument-types))
                         (if box-result (list 'to-sexp checked) checked))))
     (if primitive adapter (list 'let* (list (list capture callback)) adapter))))
+;; The only callback-value specializations are the two numeric reducers,
+;; each with a fixnum and a float variant. All others use the generic loop.
+(defparameter *arithmetic-reducers* nil)
+(defun infer-arithmetic-reducer (form op element)
+  (let* ((key (if (eql op '+)
+                  (if (eql element 'integer) 'add-fixnum 'add-float)
+                  (if (eql element 'integer) 'multiply-fixnum 'multiply-float)))
+         (cached (scope-entry key *arithmetic-reducers*)))
+    (if cached (cadr cached)
+        (let* ((name (gensym))
+               (items (gensym))
+               (total (gensym))
+               (signature (list 'function (list (rest-list-type element) element) element))
+               (declaration (syntax-origin form (list 'declaim (list 'ftype signature name))))
+               (body (syntax-origin form
+                       (list 'defun name (list items total)
+                         (list 'if (list 'null items) total
+                           (list name (list 'cdr items)
+                             (list op total (list 'car items))))))))
+          (setq *arithmetic-reducers* (cons (list key name) *arithmetic-reducers*))
+          (setq *inferred-list-calls* (cons (list name element signature) *inferred-list-calls*))
+          (setq *generic-bodies* (cons (list key name declaration body) *generic-bodies*))
+          name))))
+
 (defun constructor-list-callback (callback types locals globals)
   (let* ((name (list-callback-name callback))
          (procedure (if (lambda-form-p name) name callback))
@@ -5434,12 +5530,17 @@
            (macro-error form '|list callback parameter types do not match the list elements|))
          (when (and (eql name 'reduce) (null (same-ftype-p result accumulator)))
            (macro-error form '|reduce callback result does not match the accumulator|))
-         (let* ((instance (infer-list-instance form name (list element result))))
-           (cond ((eql name 'sort) (list instance input fn))
-                 ((or explicit-initial identity) (list instance fn input initial))
-                 ((and (eql name 'reduce) (memberp (list-callback-name callback) '(+ *)))
-                  (list instance fn input (if (eql (list-callback-name callback) '+) 0 1)))
-                 (t (list instance fn input))))))
+         (let* ((operator (list-callback-name callback)))
+           (if (and (eql name 'reduce) (or explicit-initial identity)
+                    (memberp operator '(+ *)) (list-callback-primitive-p operator globals)
+                    (memberp element '(integer float)) (eql accumulator element))
+               (list (infer-arithmetic-reducer form operator element) input initial)
+               (let* ((instance (infer-list-instance form name (list element result))))
+                 (cond ((eql name 'sort) (list instance input fn))
+                       ((or explicit-initial identity) (list instance fn input initial))
+                       ((and (eql name 'reduce) (memberp (list-callback-name callback) '(+ *)))
+                        (list instance fn input (if (eql (list-callback-name callback) '+) 0 1)))
+                       (t (list instance fn input))))))))
       ((memberp name '(nth nthcdr find position member remove assoc))
        (let* ((key (constructor-rewrite first (if (memberp name '(nth nthcdr)) 'integer element) locals globals))
               (instance (infer-list-instance form name (list element))))
@@ -5673,7 +5774,7 @@
 
 (defun compile-program (forms)
   (setq *abi-audit* (abi-audit-p))
-  (setq *inferred-list-calls* nil)
+  (setq *inferred-list-calls* nil *arithmetic-reducers* nil)
   (let* ((bindings (collect-globals forms (list nil nil) 0))
          (ftypes (collect-ftypes forms nil bindings))
          (globals (list (checked-car bindings) (cadr bindings) nil ftypes)))

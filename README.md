@@ -163,6 +163,8 @@ Generic declarations can use `(forall (a b) (function (...) ...))` in an
 word-lowered code. See the [specialized map test](tests/specialization.norn)
 for one definition instantiated for fixnums, strings, and nested lists.
 
+See the [compiler optimization notes](COMPILER-OPTIMIZATIONS.md) for the typed reduction benchmark and bounds-check audit.
+
 `just bench` runs the original native benchmark suite. The [Stage 3 audit](benchmarks/audit/README.md)
 times the same kernels in-process and separates list construction from traversal.
 The [representation inventory](benchmarks/audit/representation.md) documents

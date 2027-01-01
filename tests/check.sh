@@ -131,6 +131,24 @@ OUT
 "$tmp/generic-lists" > "$tmp/actual"
 cmp "$tmp/expected" "$tmp/actual"
 
+cat > "$tmp/reduce-arithmetic.norn" <<'NORN'
+(prin1 (reduce #'+ (the (list-of fixnum) nil))) (terpri)
+(prin1 (reduce #'* (the (list-of float) nil))) (terpri)
+(prin1 (reduce #'+ '(100 20 -4))) (terpri)
+(prin1 (reduce #'* '(2.0 3.0 4.0) :initial-value 0.5)) (terpri)
+(prin1 (reduce #'+ '(1e16 -1e16 1.0))) (terpri)
+NORN
+./nornc "$tmp/reduce-arithmetic.norn" > "$tmp/reduce-arithmetic.ll"
+if grep -F 'call { ptr, ptr } @nr_word_target' "$tmp/reduce-arithmetic.ll" >/dev/null; then
+    echo 'arithmetic reduce used indirect dispatch' >&2
+    exit 1
+fi
+./nornc "$tmp/reduce-arithmetic.norn" -o "$tmp/reduce-arithmetic.o"
+link_program "$tmp/reduce-arithmetic.o" "$tmp/reduce-arithmetic"
+"$tmp/reduce-arithmetic" > "$tmp/actual"
+printf '%s\n' 0 1.0 116 12.0 1.0 > "$tmp/expected"
+cmp "$tmp/expected" "$tmp/actual"
+
 reject 'specialize expects a declared generic function' <<'NORN'
 (reverse '(1 2))
 (specialize %reverse-onto (fixnum))

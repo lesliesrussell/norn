@@ -88,6 +88,13 @@ type, and suffix operations keep the original spine. Only requested
 instances are lowered. Private dependencies use reserved symbol names
 that source code cannot spell.
 
+For `reduce` with the built-in `#+` or `#*` and a homogeneous fixnum or
+float accumulator and list, the compiler can emit a direct arithmetic
+loop. It reuses one generated helper per operator and type, for at most
+four helpers per program. The loop retains left-to-right accumulation
+and checked fixnum arithmetic. User-defined and runtime-supplied
+callbacks continue through the generic reducer.
+
 The callee owns every argument and releases it. A caller forwards its own
 reference at last use. It retains a value before passing it if it still
 needs an independent reference. Before a tail call the caller releases

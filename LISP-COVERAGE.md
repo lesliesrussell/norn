@@ -125,7 +125,7 @@ Some entries are recognized directly by the compiler. A supported direct call do
 | `reverse` | `(reverse '(a b c))` | Partly working. Returns a fresh reversed list. Arrays and strings are outside its domain. |
 | `mapcar` | `(mapcar #'1+ '(1 2 3))` | Present on proper lists, including several lists and short-input termination. See callback signatures below. |
 | `mapc` | `(mapc #'1+ '(1 2 3))` | Present on proper lists, including several lists. Returns the original first list. |
-| `reduce` | `(reduce #'+ '(1 2 3) :initial-value 10)` | Partly working. Left fold on a list, optional `:initial-value`, and empty `#'+` and `#'*` identities. Exposed as a direct-call macro. An arbitrary binary callback on an empty list requires an initial value. No `:from-end`, `:key`, or range keywords. |
+| `reduce` | `(reduce #'+ '(1 2 3) :initial-value 10)` | Partly working. Left fold on a list, optional `:initial-value`, and empty `#'+` and `#'*` identities. Homogeneous fixnum and float folds using built-in addition or multiplication can use a specialized loop. Exposed as a direct-call macro. An arbitrary binary callback on an empty list requires an initial value. No `:from-end`, `:key`, or range keywords. |
 | `find` | `(find 'b '(a b c))` | Partly working. The default forward list search uses `eql`, with absent items yielding `nil`. CL sequence and keyword options are absent. |
 | `position` | `(position 'b '(a b c))` | Partly working. Returns the zero-based fixnum index of the first `eql` match or `nil`. List only, with no keyword options. |
 | `member` | `(member 'b '(a b c))` | Partly working. Returns the original suffix at the first `eql` match. No test or key keywords. |
