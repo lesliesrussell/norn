@@ -247,6 +247,15 @@ The [NornPy package](https://github.com/lesliesrussell/nornpy) owns the
 public shape, indexing, and matrix operations. Results and methodology
 are in the [numerical testing report](NUMERICAL-REPORT.md).
 
+The internal `%try-f64-softmax` operation uses the same checked array
+borrows for a row-wise softmax. It takes the read-only input, exclusive
+output, row count, and column count. On macOS the runtime resolves the
+Accelerate reduction, vector arithmetic, and exponential functions on
+demand, and writes directly into the caller's output. The operation
+returns false when the backend is disabled or unavailable, so the
+package can run the Norn implementation. Empty output succeeds
+without loading the framework.
+
 ## Structs and unions
 
 `(defstruct point (x fixnum) (y fixnum))` declares a nominal type

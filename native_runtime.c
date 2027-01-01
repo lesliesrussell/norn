@@ -1547,6 +1547,43 @@ static void load_dgemm(void) {
     memcpy(&dgemm, &address, sizeof(dgemm));
     /* Keep the framework loaded for the lifetime of the cached function. */
 }
+
+typedef void (*NornReduceDouble)(const double *, long, double *, unsigned long);
+typedef void (*NornVectorScalarDouble)(const double *, long, const double *,
+                                       double *, long, unsigned long);
+typedef void (*NornExpDouble)(double *, const double *, const int *);
+static pthread_once_t softmax_once = PTHREAD_ONCE_INIT;
+static struct {
+    NornReduceDouble maximum, sum;
+    NornVectorScalarDouble add, multiply;
+    NornExpDouble exp;
+    int available;
+} softmax_backend;
+
+static void load_softmax(void) {
+    if (getenv("NORN_DISABLE_ACCELERATE")) return;
+    void *library = dlopen("/System/Library/Frameworks/Accelerate.framework/Accelerate",
+                           RTLD_LAZY | RTLD_LOCAL);
+    if (!library) return;
+    const char *names[] = {"vDSP_maxvD", "vDSP_sveD", "vDSP_vsaddD", "vDSP_vsmulD", "vvexp"};
+    void *symbols[sizeof(names) / sizeof(*names)];
+    for (size_t index = 0; index < sizeof(names) / sizeof(*names); ++index) {
+        symbols[index] = dlsym(library, names[index]);
+        if (!symbols[index]) {
+            dlclose(library);
+            return;
+        }
+    }
+    _Static_assert(sizeof(NornReduceDouble) == sizeof(void *) &&
+                   sizeof(NornVectorScalarDouble) == sizeof(void *) &&
+                   sizeof(NornExpDouble) == sizeof(void *), "POSIX function address size");
+    memcpy(&softmax_backend.maximum, &symbols[0], sizeof(void *));
+    memcpy(&softmax_backend.sum, &symbols[1], sizeof(void *));
+    memcpy(&softmax_backend.add, &symbols[2], sizeof(void *));
+    memcpy(&softmax_backend.multiply, &symbols[3], sizeof(void *));
+    memcpy(&softmax_backend.exp, &symbols[4], sizeof(void *));
+    softmax_backend.available = 1;
+}
 #endif
 
 static int f64_matrix_matches(const NativeArray *array, uint64_t rows, uint64_t columns) {
@@ -1581,6 +1618,36 @@ uint64_t nr_try_f64_gemm(const NativeArray *left, const NativeArray *right, Nati
           (const double *)left->items, (int)inner,
           (const double *)right->items, (int)columns,
           0.0, (double *)out->items, (int)columns);
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+uint64_t nr_try_f64_softmax(const NativeArray *input, NativeArray *out,
+                            int64_t rows, int64_t columns) {
+    if (rows < 0 || columns < 0 || input == out ||
+        !f64_matrix_matches(input, (uint64_t)rows, (uint64_t)columns) ||
+        !f64_matrix_matches(out, (uint64_t)rows, (uint64_t)columns))
+        fail("invalid float matrix buffers for softmax");
+    if (out->length == 0) return 1;
+#ifdef __APPLE__
+    if (columns > INT_MAX || pthread_once(&softmax_once, load_softmax) != 0 ||
+        !softmax_backend.available) return 0;
+    int width = (int)columns;
+    for (int64_t row = 0; row < rows; ++row) {
+        size_t offset = (size_t)row * (size_t)width;
+        const double *from = (const double *)input->items + offset;
+        double *to = (double *)out->items + offset;
+        double largest, total;
+        softmax_backend.maximum(from, 1, &largest, (unsigned long)width);
+        largest = -largest;
+        softmax_backend.add(from, 1, &largest, to, 1, (unsigned long)width);
+        softmax_backend.exp(to, to, &width);
+        softmax_backend.sum(to, 1, &total, (unsigned long)width);
+        double reciprocal = 1.0 / total;
+        softmax_backend.multiply(to, 1, &reciprocal, to, 1, (unsigned long)width);
+    }
     return 1;
 #else
     return 0;

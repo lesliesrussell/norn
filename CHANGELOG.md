@@ -13,6 +13,7 @@
 - Worker pools can send bounded text frames and distinguish successful replies, application errors, and malformed requests through the external Workers package.
 
 - The NornPy package can use Apple Accelerate for dense float64 matrix products through a checked array borrow. The runtime loads Accelerate on demand, and NornPy retains its scalar fallback.
+- NornPy can use the checked Accelerate bridge for row-wise float64 softmax.
 
 ## 0.3.0
 
