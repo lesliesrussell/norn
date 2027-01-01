@@ -1,0 +1,20 @@
+name: Softmax release verification
+on: [push]
+permissions:
+  contents: read
+jobs:
+  release-check:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 394b4df1201044a3c1861a85da0640547e666736
+      - name: Install build tools
+        run: brew install just
+      - name: Verify clean release commit
+        run: |
+          test "$(git rev-parse HEAD)" = 394b4df1201044a3c1861a85da0640547e666736
+          test -z "$(git status --porcelain)"
+          just check
+          just check-debug
