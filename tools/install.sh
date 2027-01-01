@@ -32,7 +32,7 @@ done
 
 install -d "$bin" "$libexec/build"
 install -m 755 nornc tools/norn "$libexec/"
-install -m 644 tools/package_digest.py "$libexec/"
+install -m 644 tools/package_digest.py norn_version.h "$libexec/"
 install -m 644 build/norn-runtime.o "$libexec/build/"
 for command in norn nornc; do
     if [ ! -L "$bin/$command" ]; then

@@ -441,14 +441,31 @@ def add(target, source, version):
     print(f"(import {package}:{module} :as {module})")
 
 
+def toolchain_version():
+    directory = Path(__file__).resolve().parent
+    header = directory / "norn_version.h"
+    if not header.is_file():
+        header = directory.parent / "norn_version.h"
+    match = re.search(r'^#define NORN_VERSION "([^"]+)"$', header.read_text(), re.MULTILINE)
+    if match is None:
+        raise ValueError("invalid toolchain version")
+    return match[1]
+
+
 def main():
-    parser = argparse.ArgumentParser(prog="norn")
-    commands = parser.add_subparsers(dest="command", required=True)
+    version = toolchain_version()
+    parser = argparse.ArgumentParser(
+        prog="norn", description=f"Manage Norn project dependencies. ({version})")
+    parser.add_argument("-v", "--version", action="version", version=version)
+    commands = parser.add_subparsers(dest="command", title="commands")
     command = commands.add_parser("add", help="vendor a public module from a registry or exact Git release")
     command.add_argument("module", metavar="PACKAGE:MODULE")
     command.add_argument("--source", metavar="GIT")
     command.add_argument("--version", metavar="VERSION")
-    args = parser.parse_args()
+    args = parser.parse_args(["--help"] if sys.argv[1:] == ["help"] else None)
+    if args.command is None:
+        parser.print_help()
+        return 0
     try:
         add(args.module, args.source, args.version)
     except (OSError, ValueError, tarfile.TarError) as error:

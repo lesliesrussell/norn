@@ -3737,8 +3737,8 @@ static Value expand_project_program(Value forms) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
-        puts("nornc " NORN_VERSION);
+    if (argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-v"))) {
+        puts(NORN_VERSION);
         return 0;
     }
     program_argc = argc;

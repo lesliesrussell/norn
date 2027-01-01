@@ -570,7 +570,7 @@ python3 tests/package-add.py
 
 version=$(sed -n 's/^#define NORN_VERSION "\(.*\)"$/\1/p' norn_version.h)
 test -n "$version"
-test "$(./nornc --version)" = "nornc $version"
+test "$(./nornc --version)" = "$version"
 
 # Exercise the one-command link through PATH and from outside the checkout.
 (cd "$tmp" && PATH="$root:$PATH" nornc "$root/examples/smoke.norn" -o "./smoke program") > "$tmp/compiler-stdout" 2> "$tmp/compiler-progress"

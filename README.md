@@ -11,6 +11,7 @@ On macOS, install the Xcode Command Line Tools and use the
 brew tap lesliesrussell/norn
 brew trust --formula lesliesrussell/norn/norn
 brew install lesliesrussell/norn/norn
+norn --version
 nornc --version
 ```
 
@@ -80,7 +81,10 @@ argument to `just install` specifies a staging root for packaging.
 See the [module and package guide](MODULES-DESIGN.md) for project setup
 and registry examples.
 
-Run `./nornc --version` to print the compiler version. See the [changelog](CHANGELOG.md) for release changes.
+Run `norn` or `norn help` to list commands. Both `norn` and `nornc`
+print the toolchain version with `--version` or `-v`. Homebrew builds
+report the installed snapshot version. See the [changelog](CHANGELOG.md)
+for release changes.
 
 An output ending in `.o` produces a Mach-O object for separate linking.
 Omit `-o` to print LLVM IR. Omit the input filename or use `-` to read

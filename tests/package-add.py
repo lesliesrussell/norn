@@ -166,6 +166,13 @@ if __name__ == "__main__":
         installed = root / "relocated tools"
         (stage / prefix.lstrip("/")).rename(installed)
         bin_dir = installed / "bin"
-        assert run(root, bin_dir / "nornc", "--version") == run(root, ROOT / "nornc", "--version")
+        version = run(root, ROOT / "nornc", "--version")
+        for command in ("norn", "nornc"):
+            for flag in ("--version", "-v"):
+                assert run(root, bin_dir / command, flag) == version
+        help_text = run(root, bin_dir / "norn")
+        assert help_text == run(root, bin_dir / "norn", "--help")
+        assert help_text == run(root, bin_dir / "norn", "help")
+        assert "add" in help_text and version.strip() in help_text
         check(root, bin_dir)
     print("norn add resolved the local registry, preserved pins, and built offline.")
