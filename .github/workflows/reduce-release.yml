@@ -1,0 +1,20 @@
+name: Compiler optimization release verification
+on: [push]
+permissions:
+  contents: read
+jobs:
+  release-check:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 96b4dc1e1a54895f001d8477ec483c586d4d8d88
+      - name: Install build tools
+        run: brew install just
+      - name: Verify clean release commit
+        run: |
+          test "$(git rev-parse HEAD)" = 96b4dc1e1a54895f001d8477ec483c586d4d8d88
+          test -z "$(git status --porcelain)"
+          just check
+          just check-debug
