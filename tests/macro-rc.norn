@@ -5,7 +5,9 @@
 (defun show-constant ()
   (prin1 (from-capture 9223372036854775807)))
 
-(funcall #'show-constant)
+;; Store the function value so this fixture exercises a static closure.
+(let* ((show #'show-constant))
+  (funcall show))
 (terpri)
 (prin1 (macroexpand '(from-capture -9223372036854775808)))
 (terpri)
