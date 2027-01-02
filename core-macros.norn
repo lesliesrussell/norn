@@ -39,10 +39,20 @@
                (if ,temporary ,temporary (or ,@(cdr forms))))))))
 
 (defmacro let (bindings &body body)
-  ((lambda (names arguments)
-     `((lambda ,names ,@body) ,@arguments))
-   (map-binding-names bindings)
-   (map-binding-values bindings)))
+  (let* ((names (map-binding-names bindings))
+         (arguments (map-binding-values bindings))
+         (temporaries (let-temporaries names)))
+    `(let* ,(let-pair-bindings temporaries arguments)
+       (let* ,(let-pair-bindings names temporaries)
+         ,@body))))
+
+(defun let-temporaries (names)
+  (when names (cons (gensym) (let-temporaries (cdr names)))))
+
+(defun let-pair-bindings (names values)
+  (when names
+    (cons (list (car names) (car values))
+          (let-pair-bindings (cdr names) (cdr values)))))
 
 (defun map-binding-names (bindings)
   (if bindings
@@ -75,13 +85,12 @@
          (,runner 0)))))
 
 (defmacro dolist ((variable list-form &rest result) &body body)
-  (let* ((cursor (gensym)) (runner (gensym)))
-    `(labels ((,runner (,cursor)
-                 (if (consp (sexp-list-view ,cursor))
-                     (progn (let* ((,variable (car (sexp-list-view ,cursor)))) ,@body)
-                            (,runner (to-sexp (cdr (sexp-list-view ,cursor)))))
-                     (let* ((,variable nil)) ,(car result)))))
-       (,runner (to-sexp ,list-form)))))
+  (let* ((cursor (gensym)))
+    `(let* ((,cursor (%dolist-view ,list-form)))
+       (loop while (not (null ,cursor)) do
+         (let* ((,variable (car ,cursor))) ,@body)
+         (setq ,cursor (cdr ,cursor)))
+       (let* ((,variable nil)) ,(car result)))))
 
 (defun local-function-use-p (form name)
   (if (consp form)
