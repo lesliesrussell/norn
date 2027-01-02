@@ -28,3 +28,32 @@
 
 (prin1 (count-local 1000000))
 (terpri)
+
+(declaim (ftype (function ((list-of fixnum)) fixnum) sum-typed-list))
+(defun sum-typed-list (items)
+  (let ((sum 0))
+    (dolist (item items sum) (incf sum item))))
+
+(prin1 (+ 1 (let ((x 3)) x)))
+(terpri)
+(let ((x 7))
+  (prin1 (let ((x 1) (y x)) (+ x y))))
+(terpri)
+(prin1 (sum-typed-list '(1 2 3)))
+(terpri)
+(prin1 (sum-typed-list nil))
+(terpri)
+(prin1 (reduce #'+ (list 1 2 3)))
+(terpri)
+
+(declaim (ftype (function (fixnum) sexp) nested-list))
+(defun nested-list (leaf)
+  (let* ((value (to-sexp leaf)))
+    (dotimes (i 2048)
+      (setq value (to-sexp (cons value (list (to-sexp i))))))
+    value))
+
+(prin1 (equal (nested-list 1) (nested-list 1)))
+(terpri)
+(prin1 (equal (nested-list 1) (nested-list 2)))
+(terpri)

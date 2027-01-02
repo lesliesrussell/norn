@@ -46,10 +46,10 @@ Evidence: [common-lisp fixture](tests/common-lisp.norn), [rest parameters](tests
 | `cond` | `(cond ((null xs) 0) (t 1))` | Present. A test-only clause returns its already evaluated test value. |
 | `and` | `(and t 4)` | Present for short-circuit single values, with no operands yielding `t`. |
 | `or` | `(or nil 4)` | Present for short-circuit single values, with no operands yielding `nil`. |
-| `let` | `(let ((x 1) (y 2)) (+ x y))` | Partly working. Parallel lexical binding via an immediately invoked lambda. It follows Norn's signature and closure rules. No dynamic binding. |
+| `let` | `(let ((x 1) (y 2)) (+ x y))` | Partly working. Initializers run left to right in the enclosing scope, and each binding keeps its inferred type. No dynamic binding. |
 | `loop` | `(let* ((i 0)) (loop while (< i 3) do (setq i (+ i 1))))` | Partly working. Only `while TEST do BODY`. No clauses such as `for`, `collect`, `finally`, or implicit block for `return`. |
 | `dotimes` | `(dotimes (i 3) (prin1 i))` | Partly working. Integer counter with optional result, lowered to a local jump. No Common Lisp implicit nonlocal exit or tagbody semantics. |
-| `dolist` | `(dolist (x '(1 2)) (prin1 x))` | Partly working. Traverses a proper list with an optional result and ends with the variable bound to `nil`. No implicit block or tagbody. |
+| `dolist` | `(dolist (x '(1 2)) (prin1 x))` | Partly working. Traverses a proper list, preserves the element type of a typed list, and evaluates the optional result with the variable bound to `nil`. No implicit block or tagbody. |
 | `labels` | `(labels ((down (n) (if (= n 0) 0 (down (- n 1))))) (down 3))` | Partly working. Exactly one fixed-arity local function, entered and recursively called directly in tail position. No mutual local recursion, escaping local function values, or general non-tail uses. |
 | `defstruct` | `(defstruct point (x fixnum) (y fixnum))` | Partly working. Nominal immutable records with typed fields, a positional constructor, predicate, readers, and keyword replacements on copy. Common Lisp normally uses keyword construction and writable slots. Its slot defaults, inheritance and options are absent. |
 | `defunion` | `(defunion shape (circle (r fixnum)) (square (side fixnum)))` | Present, Norn extension. Closed immutable nominal sum type, optionally parameterized. No ANSI Common Lisp counterpart. |

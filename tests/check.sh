@@ -1379,7 +1379,7 @@ fi
 ./nornc tests/jump-loops.norn -o "$tmp/jump-loops.o"
 "$NORN_CC" -arch "$NORN_ARCH" "$tmp/jump-loops.o" "$tmp/debug-runtime.o" -o "$tmp/jump-loops"
 (ulimit -s 256; "$tmp/jump-loops") > "$tmp/actual"
-printf '%s\n' '(done 2 1 0 "c" b a)' 1000000 > "$tmp/expected"
+printf '%s\n' '(done 2 1 0 "c" b a)' 1000000 4 8 6 0 6 t nil > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
 . tests/array-rejections.sh

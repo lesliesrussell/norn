@@ -966,16 +966,43 @@ static inline Value prim_cdr(const Value *a) {
     return a[0].tag == NIL ? nil() : rest(a[0]);
 }
 static inline int equal_values(Value left, Value right) {
+    struct EqualPair { Value left, right; };
+    struct EqualPair local[32];
+    struct EqualPair *pending = local;
+    size_t count = 0, capacity = sizeof local / sizeof *local;
+    int equal;
     for (;;) {
-        if (truth(prim_eql((Value[]){left, right}))) return 1;
-        if (left.tag == STR && right.tag == STR)
-            return equal_strings(left.as.string, right.as.string);
-        if ((left.tag != PAIR && left.tag != TYPED_LIST) ||
-            (right.tag != PAIR && right.tag != TYPED_LIST)) return 0;
-        if (!equal_values(prim_car(&left), prim_car(&right))) return 0;
-        left = prim_cdr(&left);
-        right = prim_cdr(&right);
+        equal = truth(prim_eql((Value[]){left, right}));
+        if (!equal && left.tag == STR && right.tag == STR)
+            equal = equal_strings(left.as.string, right.as.string);
+        if (!equal && (left.tag == PAIR || left.tag == TYPED_LIST) &&
+            (right.tag == PAIR || right.tag == TYPED_LIST)) {
+            Value tail_left = prim_cdr(&left), tail_right = prim_cdr(&right);
+            if (!truth(prim_eql((Value[]){tail_left, tail_right}))) {
+                if (count == capacity) {
+                    if (capacity > SIZE_MAX / sizeof *pending / 2)
+                        fail("equal: comparison stack too large");
+                    capacity *= 2;
+                    int using_local = pending == local;
+                    struct EqualPair *grown = realloc(using_local ? NULL : pending,
+                                                       capacity * sizeof *pending);
+                    if (!grown) fail("equal: out of memory");
+                    if (using_local) memcpy(grown, local, sizeof local);
+                    pending = grown;
+                }
+                pending[count++] = (struct EqualPair){tail_left, tail_right};
+            }
+            left = prim_car(&left);
+            right = prim_car(&right);
+            continue;
+        }
+        if (!equal || count == 0) break;
+        --count;
+        left = pending[count].left;
+        right = pending[count].right;
     }
+    if (pending != local) free(pending);
+    return equal;
 }
 static inline Value prim_equal(const Value *a) {
     return boolean(equal_values(a[0], a[1]));
