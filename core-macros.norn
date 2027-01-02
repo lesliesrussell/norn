@@ -47,7 +47,13 @@
          ,@body))))
 
 (defun let-temporaries (names)
-  (when names (cons (gensym) (let-temporaries (cdr names)))))
+  (when names
+    (let* ((name (car names)) (remaining (cdr names)))
+      (when (or (null (symbolp name)) (null name) (eq name t)
+                (eq name '&rest) (eq name '&body)
+                (local-function-use-p remaining name))
+        (macro-error name '|expected distinct let binding names|))
+      (cons (gensym) (let-temporaries remaining)))))
 
 (defun let-pair-bindings (names values)
   (when names

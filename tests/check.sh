@@ -1361,6 +1361,10 @@ reject 'enter the local function with a direct tail call' <<'NORN'
   #'step)
 NORN
 
+reject 'expected distinct let binding names' <<'NORN'
+(let ((x 1) (x 2)) x)
+NORN
+
 ./nornc tests/jump-loops.norn > "$tmp/jump-loops.ll"
 if grep -E 'call .*@(nr_word_closure|nr_word_target)' "$tmp/jump-loops.ll"; then
     echo 'loop allocated or called a closure' >&2
@@ -1369,7 +1373,7 @@ fi
 ./nornc tests/jump-loops.norn -o "$tmp/jump-loops.o"
 "$NORN_CC" -arch "$NORN_ARCH" "$tmp/jump-loops.o" "$tmp/debug-runtime.o" -o "$tmp/jump-loops"
 (ulimit -s 256; "$tmp/jump-loops") > "$tmp/actual"
-printf '%s\n' '(done 2 1 0 "c" b a)' 1000000 4 8 6 0 6 t nil > "$tmp/expected"
+printf '%s\n' '(done 2 1 0 "c" b a)' 1000000 4 8 6 0 6 123 23 12 '(1 2)(3)' 123 t nil > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 
 . tests/array-rejections.sh

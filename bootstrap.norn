@@ -5654,6 +5654,16 @@
                  ((eql op '1+) (list '+ value 1))
                  ((eql op '1-) (list '- value 1))
                  (t (macro-error form '|unknown float operation|)))))))
+(defun constructor-assert-list (value type globals)
+  (if (and (word-list-type-p type) (consp value)
+           (eql (checked-car value) 'list) (= (function-id 'list globals) -1))
+      (list 'the type (cons 'list (constructor-assert-list-elements
+                                   (to-sexp (checked-cdr value)) (cadr type) globals)))
+      value))
+(defun constructor-assert-list-elements (values type globals)
+  (when values
+    (cons (constructor-assert-list (checked-car values) type globals)
+          (constructor-assert-list-elements (to-sexp (checked-cdr values)) type globals))))
 (defun constructor-rewrite-form (form expected locals globals)
   (if (null (consp form)) form
       (let* ((op (checked-car form))
@@ -5665,7 +5675,7 @@
                (let* ((value (constructor-rewrite (checked-car args) nil locals globals))
                       (kind (scalar-kind value locals globals)))
                  (cond ((word-list-type-p kind)
-                        (list 'the kind value))
+                        (constructor-assert-list value kind globals))
                        ((raw-kind-compatible-p kind 'list) value)
                        (t (list 'sexp-list-view (list 'to-sexp value))))))
               ((eql op '%list-call) (constructor-list-call form args expected locals globals))

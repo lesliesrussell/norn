@@ -46,6 +46,22 @@
 (prin1 (reduce #'+ (list 1 2 3)))
 (terpri)
 
+(let* ((items (list 1 2 3)))
+  (dolist (item items) (prin1 item)))
+(terpri)
+(dolist (item (cdr (list 1 2 3))) (prin1 item))
+(terpri)
+(dolist (item (cons 1 (list 2))) (prin1 item))
+(terpri)
+(dolist (item (list (list 1 2) (list 3))) (prin1 item))
+(terpri)
+
+(defun untyped-dolist ()
+  (let* ((items (list 1 2 3)))
+    (dolist (item items) (prin1 item))))
+(untyped-dolist)
+(terpri)
+
 (declaim (ftype (function (fixnum) sexp) nested-list))
 (defun nested-list (leaf)
   (let* ((value (to-sexp leaf)))
