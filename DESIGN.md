@@ -102,6 +102,13 @@ everything it owns except references transferred to the callee. No cleanup
 runs after a tail call. Releasing long or deeply nested data uses constant
 call stack space.
 
+On macOS, generated non-tail calls to Norn functions check the current
+thread's native stack budget. The check reserves 32 KiB for the next frame
+and error handling. Exhausting that budget reports a runtime error. Tail
+transfers reuse the caller's stack space and skip the check. The reserve
+covers ordinary call frames. Exceptionally large native frames can still
+hit the OS guard page.
+
 The two-argument mixed call to `append` can also be used from a function
 with an undeclared result. In v0.2.0 the binary primitive produced a boxed
 value in this context. The variadic library implementation returns a raw

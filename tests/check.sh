@@ -922,6 +922,16 @@ printf '%s\n' '(100000000 t 42 (50000) 42 (10 48))' > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/actual"
 printf '%s\n' 'Tail calls passed with a 256 KiB stack.'
 
+./nornc tests/non-tail-stack.norn -o "$tmp/non-tail-stack.o"
+link_program "$tmp/non-tail-stack.o" "$tmp/non-tail-stack"
+for mode in direct mutual indirect; do
+    printf '%s\n' "$mode" > "$tmp/stack-input"
+    status=0
+    (ulimit -s 256; "$tmp/non-tail-stack") < "$tmp/stack-input" > "$tmp/actual" 2> "$tmp/error" || status=$?
+    test "$status" -eq 1
+    grep -F 'call stack exhausted (non-tail recursion)' "$tmp/error" >/dev/null
+done
+
 cat > "$tmp/higher-order.norn" <<'NORN'
 (declaim
   (ftype (function (integer) integer) increment)

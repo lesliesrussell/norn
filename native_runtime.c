@@ -7,6 +7,7 @@ static _Noreturn void norn_exit(int status);
 #ifdef __APPLE__
 #include <dlfcn.h>
 #include <pthread.h>
+#include <sys/resource.h>
 #endif
 
 extern void norn_entry(Env *);
@@ -2349,6 +2350,29 @@ int64_t nr_unbox_boolean(Value *value) {
 }
 Value *nr_boolean(int64_t value) { return value ? &static_true : &static_nil; }
 _Noreturn void nr_overflow(void) { fail("integer overflow"); }
+
+void nr_check_stack(void) {
+#ifdef __APPLE__
+    static _Thread_local uintptr_t limit;
+    char stack_marker;
+    if (!limit) {
+        pthread_t thread = pthread_self();
+        uintptr_t top = (uintptr_t)pthread_get_stackaddr_np(thread);
+        size_t size = pthread_get_stacksize_np(thread);
+        if (pthread_main_np()) {
+            struct rlimit resource;
+            if (getrlimit(RLIMIT_STACK, &resource) == 0 && resource.rlim_cur < size)
+                size = (size_t)resource.rlim_cur;
+        }
+        // Leave space for the callee's frame and the diagnostic.
+        const size_t reserve = 32 * 1024;
+        limit = top - size + (size < reserve ? size : reserve);
+    }
+    if ((uintptr_t)&stack_marker <= limit)
+        fail("call stack exhausted (non-tail recursion)");
+#endif
+}
+
 _Noreturn void nr_uninitialized(void) { fail("global used before initialization"); }
 
 

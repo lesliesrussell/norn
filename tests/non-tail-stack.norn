@@ -1,0 +1,23 @@
+(declaim
+  (ftype (function (fixnum) fixnum) direct left-step right-step indirect)
+  (ftype (function ((function (fixnum) fixnum) fixnum) fixnum) apply-step))
+
+(defun direct (n)
+  (if (= n 0) 0 (+ 1 (direct (- n 1)))))
+
+(defun left-step (n)
+  (if (= n 0) 0 (+ 1 (right-step (- n 1)))))
+
+(defun right-step (n)
+  (if (= n 0) 0 (+ 1 (left-step (- n 1)))))
+
+(defun apply-step (next n)
+  (+ 1 (funcall next n)))
+
+(defun indirect (n)
+  (if (= n 0) 0 (+ 1 (apply-step #'indirect (- n 1)))))
+
+(let* ((mode (read)))
+  (prin1 (cond ((eql mode 'direct) (to-sexp (direct 1000000)))
+               ((eql mode 'mutual) (to-sexp (left-step 1000000)))
+               (t (to-sexp (indirect 1000000))))))

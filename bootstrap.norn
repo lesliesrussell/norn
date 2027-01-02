@@ -3407,6 +3407,7 @@
         (when tail
           (llvm-release-roots-except *llvm-owned-roots* transferred)
           (llvm-release-environment))
+        (unless tail (instruction '|  call void @nr_check_stack()|))
         (let* ((result (llvm-value)))
           (when tail (emit '|musttail |))
           (out (list '|call tailcc | (llvm-abi-result errors) '| %v| code '|(ptr %v| env))
@@ -3598,6 +3599,7 @@
     (when jump
       (llvm-release-roots-except *llvm-owned-roots* (cadr compiled))
       (llvm-release-environment))
+    (unless jump (instruction '|  call void @nr_check_stack()|))
     (let* ((result (llvm-value)))
       (when jump (emit '|musttail |))
       (out (list '|call tailcc | (llvm-abi-result errors) '| @| (if borrows 'norn_borrowed_ 'norn_function_) slot '|(ptr null|))
@@ -5048,6 +5050,7 @@
   (instruction '|declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)|)
   (instruction '|declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)|)
   (instruction '|declare void @nr_overflow() noreturn|)
+  (instruction '|declare void @nr_check_stack()|)
   (instruction '|declare void @nr_uninitialized() noreturn|)
   (instruction '|declare void @nr_scalar_error(ptr) noreturn|)
   (instruction '|declare ptr @nr_read_sexp()|)
